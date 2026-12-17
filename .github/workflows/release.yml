@@ -1,0 +1,128 @@
+# .github/workflows/release.yml
+# Builds native desktop installers with cargo-packager and publishes them
+# to a GitHub Release when a version tag is pushed.
+
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            formats: "nsis,wix"
+          - os: macos-latest
+            platform: macos
+            formats: "dmg"
+          - os: ubuntu-latest
+            platform: linux
+            formats: "deb,appimage"
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Prepare runtime (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./desktop/scripts/prepare-runtime.ps1
+
+      - name: Prepare runtime (Unix)
+        if: matrix.platform != 'windows'
+        run: bash desktop/scripts/prepare-runtime.sh
+
+      - name: Build launcher (release)
+        working-directory: desktop/launcher
+        run: cargo build --release
+
+      - name: Package installers
+        working-directory: desktop/launcher
+        shell: bash
+        run: |
+          IFS=',' read -ra FORMATS <<< "${{ matrix.formats }}"
+          for fmt in "${FORMATS[@]}"; do
+            cargo packager --release --formats "$fmt"
+          done
+
+      - name: Install NSIS plugins (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $nsisPlugins = "C:\Program Files (x86)\NSIS\Plugins\x86-unicode"
+          Invoke-WebRequest "https://nsis.sourceforge.io/mediawiki/images/1/1e/NSISunzPlugin.zip" `
+            -OutFile "$env:TEMP\nsisunz.zip"
+          Expand-Archive "$env:TEMP\nsisunz.zip" -DestinationPath $nsisPlugins -Force
+
+      - name: Build online installer (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Copy-Item "desktop/launcher/target/release/peldrun-launcher.exe" "desktop/installer/"
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          (Get-Content "desktop/installer/online.nsi") `
+            -replace '!define VERSION ".*"', "!define VERSION `"$version`"" `
+            | Set-Content "desktop/installer/online.nsi"
+          makensis "desktop/installer/online.nsi"
+          Copy-Item "desktop/installer/PELDRUN-Setup-Online.exe" "desktop/launcher/dist/"
+
+      - name: Create runtime bundle (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          $bundle = "peldrun-runtime-$version.zip"
+          Compress-Archive -Path "desktop/build/*" -DestinationPath "desktop/launcher/dist/$bundle"
+          Write-Host "Created $bundle"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: peldrun-${{ matrix.platform }}
+          path: desktop/launcher/dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        run: find artifacts -type f
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/*.exe
+            artifacts/**/*.msi
+            artifacts/**/*.dmg
+            artifacts/**/*.deb
+            artifacts/**/*.AppImage
+            artifacts/**/*.zip
+          generate_release_notes: true

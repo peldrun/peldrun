@@ -1,6 +1,10 @@
 // desktop/launcher/src/main.rs
 // PELDRUN Launcher - Milestone 4 (decision D1, Option C + single-instance handoff).
 
+// Hide the console window in release builds. The splash and tray provide all
+// user-facing feedback; stdout/stderr remain available in debug builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod activate;
 mod job;
 mod paths;
@@ -12,8 +16,16 @@ mod security;
 mod services;
 mod single_instance;
 mod status;
+#[cfg(windows)]
 mod tray;
+#[cfg(not(windows))]
+mod tray_unix;
 mod ui;
+
+#[cfg(not(windows))]
+use tray_unix as tray;
+#[cfg(windows)]
+use tray;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -501,12 +513,12 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
 
     // Start the system tray icon (Phase 4)
     let started_at = Instant::now();
-    let tray_handle = tray::start_tray(
-        reporter.clone(),
-        started_at,
-        backend_port,
-        frontend_port,
-    )
+    let tray_handle = {
+        #[cfg(windows)]
+        { tray::start_tray(reporter.clone(), started_at, backend_port, frontend_port) }
+        #[cfg(not(windows))]
+        { tray::start_tray(reporter.clone(), started_at, backend_port, frontend_port) }
+    }
     .map_err(|e| format!("Cannot start system tray: {}", e))?;
     ok("System tray icon is active (right-click for menu)");
 
@@ -587,8 +599,10 @@ fn main() {
     };
 
     let reporter = std::sync::Arc::new(status::Reporter::new());
+    #[cfg(windows)]
     let splash = ui::splash::start(reporter.clone());
-    let result = run(reporter.clone(), user_data);
+    #[cfg(not(windows))]
+    let splash = crate::splash_unix::start(reporter.clone());    let result = run(reporter.clone(), user_data);
     match &result {
         Ok(()) => reporter.stopped(),
         Err(message) => reporter.error(message),

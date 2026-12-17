@@ -17,24 +17,24 @@ serde_json = "1"
 [target.'cfg(not(windows))'.dependencies]
 fs2 = "0.4"
 
+# Cross-platform system tray and event loop for macOS/Linux.
+# Windows keeps its direct Win32 implementation in tray.rs.
+[target.'cfg(not(windows))'.dependencies]
+tray-icon = "0.27"
+tao = "0.38"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_JobObjects",
-    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION is gated by this feature (IO_COUNTERS).
     "Win32_System_Threading",
     "Win32_Security",
-    # ShellExecuteW opens the default browser with no intermediate shell.
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
-    # Native splash (Phase 4): fonts/stock brushes, common controls (progress
-    # bar), GetModuleHandleW, and system DPI awareness.
     "Win32_Graphics_Gdi",
     "Win32_UI_Controls",
     "Win32_System_LibraryLoader",
     "Win32_UI_HiDpi",
-    # Second-instance handoff (WP4-4): named pipes, overlapped I/O with
-    # timeouts, and file-handle read/write for the activation channel.
     "Win32_System_Pipes",
     "Win32_System_IO",
     "Win32_Storage_FileSystem"

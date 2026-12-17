@@ -1,0 +1,57 @@
+# desktop/launcher/Packager.toml
+# Configuration for cargo-packager.
+# Paths are resolved relative to this file.
+
+name = "peldrun-launcher"
+product-name = "PELDRUN"
+identifier = "com.peldrun.desktop"
+version = "0.1.0"
+out-dir = "./dist"
+
+# Build the launcher in release mode before packaging.
+before-packaging-command = "cargo build --release"
+
+# Runtime resources copied next to the executable.
+# Layout must match what paths::Layout::discover expects.
+resources = [
+    { src = "../build/env/python", target = "env/python" },
+    { src = "../build/env/node", target = "env/node" },
+    { src = "../build/frontend-standalone", target = "frontend-standalone" },
+    { src = "../build/resources", target = "resources" },
+    { src = "../../backend", target = "backend" },
+]
+
+# Application icons (installer, shortcuts, taskbar).
+icons = [
+    "icon.ico",
+    "../assets/icons/icon-256.png",
+    "../assets/icons/icon.icns",
+]
+[windows]
+# Optional code-signing configuration.
+# certificate-thumbprint = "A1B2C3D4E5F6..."
+# digest-algorithm = "sha256"
+# timestamp-url = "http://timestamp.digicert.com"
+
+[nsis]
+# Passive install mode: progress bar without user interaction.
+install-mode = "passive"
+
+[wix]
+
+[macos]
+minimum-system-version = "13.0"
+
+[deb]
+package-name = "peldrun"
+depends = [
+    "libx11-6",
+    "libx11-xcb1",
+    "libxcb1",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libwayland-client0",
+    "fontconfig",
+]
+
+[appimage]
