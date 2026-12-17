@@ -32,7 +32,20 @@ pub fn status_with_headers(
     let line = head.lines().next()?;
     let mut parts = line.split_whitespace();
     parts.next()?; // HTTP version token
-    parts.next()?.parse::<u16>().ok()
+    let code = parts.next()?.parse::<u16>().ok()?;
+    // Drain the body before closing: we sent Connection: close, and closing
+    // with unread data in the receive buffer makes the OS emit RST, which the
+    // peer would log as a spurious connection-reset error. The cap bounds the
+    // work if an endpoint misbehaves; read timeouts still apply per read.
+    let mut drained: u64 = 0;
+    while drained < 4 * 1024 * 1024 {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(got) => drained += got as u64,
+            Err(_) => break,
+        }
+    }
+    Some(code)
 }
 
 // Poll until the service answers acceptably, or fail with a diagnostic.

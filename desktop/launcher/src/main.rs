@@ -366,6 +366,26 @@ fn run() -> Result<(), String> {
     let session = std::sync::Arc::new(security::Session::new(PUBLIC_PORT)?);
     ok("Local session token generated (value is never logged)");
 
+    // Explicit test hook (never set by installers): hand the session cookie
+    // and the one-time bootstrap URL to a local test harness through a file.
+    // Deliberate opt-in secret-at-rest tradeoff for repeatable security tests;
+    // the remote threat model is unchanged (a remote page cannot read local
+    // files). The harness deletes the file promptly after reading it.
+    if let Ok(path) = std::env::var("PELDRUN_TEST_SECRETS_FILE") {
+        if !path.trim().is_empty() {
+            let payload = serde_json::json!({
+                "cookie_header": session.cookie_header(),
+                "bootstrap_url": session.bootstrap_url(),
+            });
+            std::fs::write(path.trim(), payload.to_string())
+                .map_err(|e| format!("Cannot write test secrets file: {}", e))?;
+            println!(
+                "[WARN] PELDRUN_TEST_SECRETS_FILE is set: session secrets written to {} (test mode only).",
+                path.trim()
+            );
+        }
+    }
+
     let storage = resolve_storage_root()?;
     std::fs::create_dir_all(&storage)
         .map_err(|e| format!("Cannot create storage dir {}: {}", storage.display(), e))?;
@@ -484,9 +504,13 @@ fn run() -> Result<(), String> {
 
     // The browser gets the one-time bootstrap URL; the console shows only the
     // clean origin so no secret reaches the terminal or a log file.
-    match open_browser(&session.bootstrap_url()) {
-        Ok(()) => ok(&format!("Opened default browser at {}", app_url)),
-        Err(message) => println!("[WARN] {}", message),
+    if matches!(std::env::var("PELDRUN_NO_BROWSER").as_deref(), Ok("1")) {
+        ok("Browser launch skipped (PELDRUN_NO_BROWSER=1)");
+    } else {
+        match open_browser(&session.bootstrap_url()) {
+            Ok(()) => ok(&format!("Opened default browser at {}", app_url)),
+            Err(message) => println!("[WARN] {}", message),
+        }
     }
 
     println!();

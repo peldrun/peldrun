@@ -32,6 +32,7 @@ verification remain pending and are NOT claimed by this gate.
 | Clean build (no warnings) | `cargo clippy --all-targets -- -D warnings` clean | PASS |
 | Unit tests | `cargo test` 3 passed / 0 failed | PASS |
 | Gallery proxy base (launcher-injected) | gallery renders via PELDRUN_PROXY_BASE=http://127.0.0.1:13088 | PASS |
+| Cross-platform CI (build + lint + unit tests) | CI: Rust launcher jobs green on ubuntu-24.04 / windows-2025 / macos-15 | PASS |
 
 ## What changed to reach this gate
 

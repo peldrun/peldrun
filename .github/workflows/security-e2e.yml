@@ -1,0 +1,66 @@
+# .github/workflows/security-e2e.yml
+name: Security E2E
+
+# Full packaged security gate on a clean runner: prepare the runtime from
+# pinned sources, stage the packaged tree, run the repeatable Phase 3 matrix.
+# Heavy (~15 min): on demand + nightly. Per-push coverage is ci.yml's launcher job.
+# Note: scheduled runs may need enabling on forks; workflow_dispatch always works.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packaged-security:
+    name: Packaged security gate (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PELDRUN_SKIP_BROWSERS: "1"   # the security matrix does not drive Chromium
+      PELDRUN_NO_ARCHIVE: "1"      # the gate consumes the env directory directly
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/launcher
+      - name: Build the launcher
+        run: cargo build --manifest-path desktop/launcher/Cargo.toml
+      - name: Prepare the runtime (pinned Python + hash-locked packages + pinned Node)
+        run: node desktop/scripts/prepare-env.mjs
+      - name: Stage the code layer
+        run: node desktop/scripts/prepare-code.mjs
+      - name: Build the frontend standalone server
+        run: node desktop/scripts/prepare-frontend.mjs
+      - name: Assemble the packaged tree
+        run: node desktop/scripts/stage-packaged.mjs
+      - name: Run the repeatable security gate
+        run: node desktop/scripts/security-tests.mjs --packaged
+      - name: Collect service logs on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts/logs | Out-Null
+          Copy-Item "$env:APPDATA\PELDRUN\logs\*.log" artifacts/logs -ErrorAction SilentlyContinue
+      - name: Upload service logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: peldrun-logs
+          retention-days: 7
+          if-no-files-found: ignore
+          path: artifacts/logs/*.log
