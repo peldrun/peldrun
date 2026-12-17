@@ -6,6 +6,11 @@
 // filesystem ACL or antivirus interaction is involved.
 // Other platforms: an exclusive flock on a lock file inside the user data
 // directory, released by the kernel when the descriptor closes.
+//
+// Contract: Ok(Some(guard)) means this process owns the session and must keep
+// the guard alive until shutdown. Ok(None) means another launcher is already
+// running; the caller hands off to it instead of starting a second copy.
+// Err is reserved for real failures (the guard itself could not be created).
 
 use std::path::Path;
 
@@ -21,7 +26,7 @@ pub struct InstanceGuard {
 
 // One launcher per user session. Keep the guard alive until shutdown.
 #[cfg(windows)]
-pub fn acquire(_user_data: &Path) -> Result<InstanceGuard, String> {
+pub fn acquire(_user_data: &Path) -> Result<Option<InstanceGuard>, String> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
@@ -40,14 +45,14 @@ pub fn acquire(_user_data: &Path) -> Result<InstanceGuard, String> {
         let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
         if already_exists {
             windows_sys::Win32::Foundation::CloseHandle(handle);
-            return Err("Another instance of PELDRUN is already running.".to_string());
+            return Ok(None);
         }
-        Ok(InstanceGuard { handle })
+        Ok(Some(InstanceGuard { handle }))
     }
 }
 
 #[cfg(not(windows))]
-pub fn acquire(user_data: &Path) -> Result<InstanceGuard, String> {
+pub fn acquire(user_data: &Path) -> Result<Option<InstanceGuard>, String> {
     use fs2::FileExt;
 
     std::fs::create_dir_all(user_data)
@@ -65,11 +70,11 @@ pub fn acquire(user_data: &Path) -> Result<InstanceGuard, String> {
 
     if let Err(e) = file.try_lock_exclusive() {
         if e.kind() == std::io::ErrorKind::WouldBlock {
-            return Err("Another instance of PELDRUN is already running.".to_string());
+            return Ok(None);
         }
         return Err(format!("Cannot lock {}: {}", path.display(), e));
     }
-    Ok(InstanceGuard { _file: file })
+    Ok(Some(InstanceGuard { _file: file }))
 }
 
 #[cfg(windows)]

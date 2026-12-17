@@ -323,7 +323,16 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
     // on a force kill, so a crashed run can never block the next launch.
     // NOTE: bind to a named variable, not `_`, or the guard drops immediately.
     let user_data = user_data_dir()?;
-    let _instance_guard = single_instance::acquire(&user_data)?;
+    // Ok(None) means another launcher owns this session. Nothing has been
+    // spawned yet, so exiting here needs no cleanup, and a second launch is
+    // a normal user action, not a failure (WP4-4: handoff replaces this exit).
+    let _instance_guard = match single_instance::acquire(&user_data)? {
+        Some(guard) => guard,
+        None => {
+            ok("PELDRUN is already running in this session; no second copy was started.");
+            std::process::exit(0);
+        }
+    };
 
     reporter.stage(status::Stage::CheckingInstallation);
     let layout = paths::Layout::discover(&user_data)?;
