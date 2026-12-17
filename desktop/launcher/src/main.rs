@@ -12,6 +12,7 @@ mod security;
 mod services;
 mod single_instance;
 mod status;
+mod tray;
 mod ui;
 
 use std::net::SocketAddr;
@@ -497,8 +498,21 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     }
 
     reporter.running();
+
+    // Start the system tray icon (Phase 4)
+    let started_at = Instant::now();
+    let tray_handle = tray::start_tray(
+        reporter.clone(),
+        started_at,
+        backend_port,
+        frontend_port,
+    )
+    .map_err(|e| format!("Cannot start system tray: {}", e))?;
+    ok("System tray icon is active (right-click for menu)");
+
     println!();
     println!("PELDRUN is running at {}", app_url);
+    println!("System tray icon is active. Right-click for menu (Open, Status, Exit).");
     println!("Press Enter here to stop all services and exit.");
 
     let (tx, rx) = mpsc::channel();
@@ -515,9 +529,28 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     });
 
     loop {
+        // Check for tray commands (non-blocking)
+        if let Some(cmd) = tray_handle.try_recv() {
+            match cmd {
+                tray::TrayCommand::OpenBrowser => {
+                    match open_browser(&format!("http://127.0.0.1:{}", PUBLIC_PORT)) {
+                        Ok(()) => ok("Opened browser from tray menu"),
+                        Err(e) => println!("[WARN] {}", e),
+                    }
+                }
+                tray::TrayCommand::Exit => {
+                    println!("[INFO] Exit requested from system tray");
+                    break;
+                }
+            }
+        }
+
+        // Check for Enter key or Ctrl+C
         if rx.recv_timeout(Duration::from_millis(200)).is_ok() {
             break;
         }
+
+        // Monitor child processes
         for service in supervisor.services.iter_mut() {
             if let Some(exit) = service.child.try_wait().map_err(|e| e.to_string())? {
                 proxy.stop();
