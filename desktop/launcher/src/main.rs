@@ -1,25 +1,7 @@
 // desktop/launcher/src/main.rs
-// PELDRUN Launcher - Milestone 3 (decision D1, Option C).
-//
-// One stable public origin (http://127.0.0.1:13088) owned by this process, with
-// a loopback reverse proxy in front of two services on dynamic internal ports:
-//   /api and /api/*  -> backend
-//   everything else  -> frontend
-//
-// Frontend mode is auto-detected:
-//   - desktop/build/frontend/server.js present -> production standalone server
-//   - otherwise                                -> Next.js dev server
-//
-// Storage root resolution:
-//   1. PELDRUN_STORAGE_ROOT environment override (explicit opt-in)
-//   2. per-OS user data directory: <userData>/PELDRUN/peldrun-home/storage
-//
-// Runtimes are resolved from the environment manifest (env.json) written by
-// prepare-env.mjs. Packaged builds never fall back to system interpreters (D2).
-//
-// Children are contained by a Job Object on Windows and by process groups on
-// POSIX, so a force-killed launcher cannot orphan the services.
+// PELDRUN Launcher - Milestone 4 (decision D1, Option C + single-instance handoff).
 
+mod activate;
 mod job;
 mod paths;
 mod ports;
@@ -37,12 +19,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use services::{spawn_service, stop_all, Service};
 
 const PUBLIC_PORT: u16 = 13088;
 const FRONTEND_ATTEMPTS: usize = 3;
+const HANDOFF_DEADLINE: Duration = Duration::from_secs(120);
+const HANDOFF_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
 enum FrontendMode {
@@ -54,8 +38,6 @@ fn ok(msg: &str) {
     println!("[OK]   {}", msg);
 }
 
-// Owns every child we create. Cleanup is guaranteed on ANY exit path,
-// including early returns and errors, because Drop always runs.
 struct Supervisor {
     services: Vec<Service>,
     job: job::ProcessJob,
@@ -77,9 +59,6 @@ impl Supervisor {
     ) -> Result<usize, String> {
         let mut service = spawn_service(name, command, log_dir)?;
         if let Err(message) = self.job.assign(&service.child) {
-            // An uncontained child can outlive a force-killed launcher, so this
-            // is fatal by default. PELDRUN_ALLOW_UNCONTAINED=1 is a development
-            // escape hatch for sandboxes with restricted parent jobs.
             if !matches!(std::env::var("PELDRUN_ALLOW_UNCONTAINED").as_deref(), Ok("1")) {
                 stop_all(std::slice::from_mut(&mut service));
                 return Err(format!(
@@ -97,7 +76,6 @@ impl Supervisor {
         Ok(self.services.len() - 1)
     }
 
-    // Drop a failed attempt so it is not stopped twice and indices stay stable.
     fn discard(&mut self, index: usize) {
         if index < self.services.len() {
             let mut service = self.services.remove(index);
@@ -112,9 +90,6 @@ impl Drop for Supervisor {
     }
 }
 
-
-// Per-OS user data root, equivalent to Electron's app.getPath("userData")
-// for the PELDRUN product name.
 fn user_data_dir() -> Result<PathBuf, String> {
     if cfg!(windows) {
         let appdata = std::env::var("APPDATA")
@@ -134,9 +109,6 @@ fn user_data_dir() -> Result<PathBuf, String> {
     }
 }
 
-// An explicit override always wins, so existing data can be inspected without
-// copying it. Never point two running instances at the same storage root:
-// concurrent writers can corrupt the SQLite databases.
 fn resolve_storage_root() -> Result<PathBuf, String> {
     if let Ok(value) = std::env::var("PELDRUN_STORAGE_ROOT") {
         if !value.trim().is_empty() {
@@ -146,14 +118,6 @@ fn resolve_storage_root() -> Result<PathBuf, String> {
     Ok(user_data_dir()?.join("peldrun-home").join("storage"))
 }
 
-
-
-// The backend binds an OS-assigned port itself and reports it through a file,
-// which removes any port reservation race.
-//
-// The ASGI guard below is injected by the launcher, not by the repository: it
-// rejects any request that did not come through the launcher proxy, so a local
-// process cannot bypass the session checks by dialling the internal port.
 fn backend_command(
     backend_dir: &Path,
     python: &Path,
@@ -201,7 +165,6 @@ fn backend_command(
     cmd.arg("-c")
         .arg(code)
         .current_dir(backend_dir)
-        // Isolation: never let user-site or foreign Python config leak in.
         .env_remove("PYTHONPATH")
         .env_remove("PYTHONHOME")
         .env_remove("VIRTUAL_ENV")
@@ -212,10 +175,6 @@ fn backend_command(
         .env("PLAYWRIGHT_BROWSERS_PATH", browsers)
         .env("PELDRUN_PORT_FILE", port_file)
         .env("PELDRUN_INTERNAL_TOKEN", internal_token)
-        // Backend-generated absolute URLs (image-proxy gallery links in tool
-        // output) must target the stable public origin, never the dynamic
-        // internal port or a legacy development port. The browser holds the
-        // session cookie for this origin, so gallery requests authenticate.
         .env("PELDRUN_PROXY_BASE", format!("http://127.0.0.1:{}", PUBLIC_PORT));
     cmd
 }
@@ -238,8 +197,6 @@ fn frontend_command(
                 .env("PORT", port.to_string())
                 .env("HOSTNAME", "127.0.0.1")
                 .env("NEXT_TELEMETRY_DISABLED", "1")
-                // The proxy intercepts /api, but server-side fetches may still
-                // read this variable at runtime.
                 .env("PELDRUN_BACKEND_URL", backend_url);
         }
         FrontendMode::Development => {
@@ -261,16 +218,11 @@ fn frontend_command(
     cmd
 }
 
-// Open the default browser. Only a loopback URL is ever passed here.
-//
-// The URL carries the one-time bootstrap ticket, so it must never appear in an
-// error message or a log line. Windows uses ShellExecuteW directly: no
-// intermediate cmd.exe process and no shell parsing of the query string.
 const BROWSER_HINT: &str =
     "Could not open the default browser automatically. Open the PELDRUN address shown above manually.";
 
 #[cfg(windows)]
-fn open_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_browser(url: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -290,7 +242,6 @@ fn open_browser(url: &str) -> Result<(), String> {
             SW_SHOWNORMAL,
         )
     };
-    // ShellExecute returns a value above 32 on success; anything else is an error.
     if result as isize > 32 {
         Ok(())
     } else {
@@ -299,7 +250,7 @@ fn open_browser(url: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn open_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let program = "open";
     #[cfg(not(target_os = "macos"))]
@@ -316,23 +267,46 @@ fn open_browser(url: &str) -> Result<(), String> {
     }
 }
 
-fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
-    println!("PELDRUN Launcher - milestone 3 (public origin + reverse proxy)");
-
-    // Single instance. The OS releases this guard when the process dies, even
-    // on a force kill, so a crashed run can never block the next launch.
-    // NOTE: bind to a named variable, not `_`, or the guard drops immediately.
-    let user_data = user_data_dir()?;
-    // Ok(None) means another launcher owns this session. Nothing has been
-    // spawned yet, so exiting here needs no cleanup, and a second launch is
-    // a normal user action, not a failure (WP4-4: handoff replaces this exit).
-    let _instance_guard = match single_instance::acquire(&user_data)? {
-        Some(guard) => guard,
-        None => {
-            ok("PELDRUN is already running in this session; no second copy was started.");
-            std::process::exit(0);
+fn handoff_or_take_over(user_data: &Path) -> single_instance::InstanceGuard {
+    let deadline = Instant::now() + HANDOFF_DEADLINE;
+    loop {
+        match activate::try_activate(user_data) {
+            activate::Activation::Success => {
+                ok("PELDRUN is already running; opened the browser on the active session.");
+                std::process::exit(0);
+            }
+            activate::Activation::Booting => {
+                ok("PELDRUN is already starting up; it will open in your browser when ready.");
+                std::process::exit(0);
+            }
+            activate::Activation::Failed(message) => {
+                eprintln!("[FAIL] Handoff to the running PELDRUN failed: {}", message);
+                std::process::exit(1);
+            }
+            activate::Activation::NoInstance => {
+                match single_instance::acquire(user_data) {
+                    Ok(Some(guard)) => {
+                        println!("[WARN] The previous PELDRUN instance is gone; taking over as the primary instance.");
+                        return guard;
+                    }
+                    Ok(None) => {}
+                    Err(message) => {
+                        eprintln!("[FAIL] {}", message);
+                        std::process::exit(1);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    eprintln!("[FAIL] The running PELDRUN instance did not accept the handoff in time. Stop it from its console window, then start again.");
+                    std::process::exit(1);
+                }
+                thread::sleep(HANDOFF_POLL);
+            }
         }
-    };
+    }
+}
+
+fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result<(), String> {
+    println!("PELDRUN Launcher - milestone 4 (public origin + reverse proxy + handoff)");
 
     reporter.stage(status::Stage::CheckingInstallation);
     let layout = paths::Layout::discover(&user_data)?;
@@ -342,8 +316,10 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
 
     reporter.stage(status::Stage::VerifyingIntegrity);
     let rt = runtime::resolve(&layout)?;
+
     reporter.stage(status::Stage::PreparingPython);
     let python = rt.python.clone();
+
     reporter.stage(status::Stage::PreparingNode);
     let node = rt.node.clone();
     ok(&format!("Python runtime: {}", python.display()));
@@ -371,22 +347,18 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
         FrontendMode::Development => "Frontend mode: development (next dev)",
     });
 
-    // Claim the public origin before starting anything: it cannot move.
     let public_listener = ports::bind_public(PUBLIC_PORT)?;
     let public_addr = SocketAddr::from((ports::LOOPBACK, PUBLIC_PORT));
     let app_url = format!("http://127.0.0.1:{}", PUBLIC_PORT);
     ok(&format!("Public origin reserved: {}", app_url));
 
-    // One strong session token per run, plus a separate one-time bootstrap
-    // ticket. Neither value is ever logged.
     let session = std::sync::Arc::new(security::Session::new(PUBLIC_PORT)?);
     ok("Local session token generated (value is never logged)");
 
-    // Explicit test hook (never set by installers): hand the session cookie
-    // and the one-time bootstrap URL to a local test harness through a file.
-    // Deliberate opt-in secret-at-rest tradeoff for repeatable security tests;
-    // the remote threat model is unchanged (a remote page cannot read local
-    // files). The harness deletes the file promptly after reading it.
+    let _ipc_server = activate::start_server(&user_data, session.clone(), reporter.clone())
+        .map_err(|e| format!("Cannot start the activation server: {}", e))?;
+    ok("Single-instance handoff channel is listening (loopback only)");
+
     if let Ok(path) = std::env::var("PELDRUN_TEST_SECRETS_FILE") {
         if !path.trim().is_empty() {
             let payload = serde_json::json!({
@@ -407,9 +379,6 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
         .map_err(|e| format!("Cannot create storage dir {}: {}", storage.display(), e))?;
     ok(&format!("Storage root: {}", storage.display()));
 
-    // Scratch space: repository workspace in development (keeps the recorded
-    // security-test paths working), user data directory in packaged mode so a
-    // read-only install directory is never written to.
     let state_dir = layout.state_dir.clone();
     let log_dir = layout.log_dir.clone();
     std::fs::create_dir_all(&state_dir)
@@ -420,7 +389,6 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
     reporter.stage(status::Stage::PreparingPlaywright);
     let browsers = layout.browsers_dir.clone();
 
-    // Everything spawned from here on is cleaned up automatically on exit.
     let mut supervisor = Supervisor::new()?;
 
     reporter.stage(status::Stage::StartingBackend);
@@ -454,7 +422,6 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
 
     let (frontend_timeout, read_timeout) = match mode {
         FrontendMode::Standalone => (Duration::from_secs(120), Duration::from_secs(5)),
-        // The dev server compiles routes on the first request, so allow more time.
         FrontendMode::Development => (Duration::from_secs(300), Duration::from_secs(30)),
     };
 
@@ -500,7 +467,6 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
     }
     let frontend_addr = SocketAddr::from((ports::LOOPBACK, frontend_port));
     ok(&format!("Frontend internal port: {}", frontend_port));
-    // Symmetric diagnostics: the security tests need both internal ports.
     let _ = std::fs::write(state_dir.join("frontend.port"), frontend_port.to_string());
 
     let proxy = proxy::Proxy::start(
@@ -513,8 +479,6 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
     );
     ok("Reverse proxy is listening on the public origin");
 
-    // The public path is the real data path, so a failure here is fatal.
-    // The launcher has no browser cookie, so it presents the session cookie.
     reporter.stage(status::Stage::CheckingServices);
     let frontend_log = supervisor.services[frontend_idx].log_path.clone();
     if let Err(message) = proxy::verify_public_routes(public_addr, &session.cookie_header()) {
@@ -522,8 +486,6 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
     }
     ok("Public / and /api/health verified through the proxy with the session cookie");
 
-    // The browser gets the one-time bootstrap URL; the console shows only the
-    // clean origin so no secret reaches the terminal or a log file.
     reporter.stage(status::Stage::OpeningBrowser);
     if matches!(std::env::var("PELDRUN_NO_BROWSER").as_deref(), Ok("1")) {
         ok("Browser launch skipped (PELDRUN_NO_BROWSER=1)");
@@ -539,7 +501,6 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
     println!("PELDRUN is running at {}", app_url);
     println!("Press Enter here to stop all services and exit.");
 
-    // Watch for Enter or Ctrl+C on background threads while monitoring children.
     let (tx, rx) = mpsc::channel();
     let tx_ctrlc = tx.clone();
     ctrlc::set_handler(move || {
@@ -570,25 +531,40 @@ fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
         }
     }
 
-    // Stop accepting new connections before tearing the services down.
     proxy.stop();
     Ok(())
 }
 
 fn main() {
+    let user_data = match user_data_dir() {
+        Ok(dir) => dir,
+        Err(message) => {
+            eprintln!("[FAIL] {}", message);
+            std::process::exit(1);
+        }
+    };
+
+    let _instance_guard = match single_instance::acquire(&user_data) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => handoff_or_take_over(&user_data),
+        Err(message) => {
+            eprintln!("[FAIL] {}", message);
+            std::process::exit(1);
+        }
+    };
+
     let reporter = std::sync::Arc::new(status::Reporter::new());
     let splash = ui::splash::start(reporter.clone());
-    let result = run(reporter.clone());
+    let result = run(reporter.clone(), user_data);
     match &result {
         Ok(()) => reporter.stopped(),
         Err(message) => reporter.error(message),
     }
-    // Wait for the splash to close (and any error dialog to be acknowledged)
-    // before exiting, so a failure is always visible to the user.
     splash.finish();
     match result {
         Ok(()) => {
             ok("All services stopped. No orphan processes should remain.");
+            ok("Single-instance handoff channel closed; IPC file removed.");
         }
         Err(message) => {
             eprintln!("[FAIL] {}", message);

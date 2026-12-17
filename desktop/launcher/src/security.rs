@@ -10,6 +10,9 @@
 //   * The session token never appears in a URL, a log line, or a forwarded
 //     header. Only a single-use bootstrap ticket is placed in a URL, and it is
 //     exchanged for an HttpOnly cookie on the first navigation.
+//   * Milestone 4: the one-time bootstrap ticket is rotatable so the IPC
+//     handoff can issue a fresh URL to a second launcher without ever reusing
+//     a captured one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -34,10 +37,13 @@ pub enum Decision {
 
 pub struct Session {
     token: String,
-    ticket: String,
+    // Mutable so the IPC server can rotate the one-time bootstrap ticket
+    // every time it hands a URL to a second launcher. A captured URL must
+    // not produce a second valid bootstrap.
+    ticket: std::sync::Mutex<String>,
     internal_token: String,
     ticket_used: AtomicBool,
-    started: Instant,
+    ticket_started: std::sync::Mutex<Instant>,
     public_port: u16,
 }
 
@@ -50,6 +56,14 @@ fn random_hex(bytes: usize) -> Result<String, String> {
         out.push_str(&format!("{:02x}", byte));
     }
     Ok(out)
+}
+
+/// 32-byte hex token for non-secret-but-random uses (currently: the IPC
+/// server's per-launch activation token). CSPRNG-backed, same source as
+/// the session token. Never logs its value. Module-level: a stateless
+/// utility that never touches a Session instance.
+pub fn random_token() -> Result<String, String> {
+    random_hex(32)
 }
 
 // Length-independent, branch-free comparison for secrets.
@@ -133,20 +147,37 @@ impl Session {
     pub fn new(public_port: u16) -> Result<Self, String> {
         Ok(Self {
             token: random_hex(32)?,
-            ticket: random_hex(32)?,
+            ticket: std::sync::Mutex::new(random_hex(32)?),
             internal_token: random_hex(32)?,
             ticket_used: AtomicBool::new(false),
-            started: Instant::now(),
+            ticket_started: std::sync::Mutex::new(Instant::now()),
             public_port,
         })
     }
 
     // Used only to hand the browser to the OS. Never print this value.
     pub fn bootstrap_url(&self) -> String {
+        let ticket = self.ticket.lock().unwrap().clone();
         format!(
             "http://127.0.0.1:{}{}?ticket={}",
-            self.public_port, BOOTSTRAP_PATH, self.ticket
+            self.public_port, BOOTSTRAP_PATH, ticket
         )
+    }
+
+    /// Replace the one-time bootstrap ticket with a fresh random value and
+    /// reset its freshness window. Called by the IPC server every time it
+    /// hands a bootstrap URL to a second launcher, so a captured URL cannot
+    /// be replayed later and the next activation gets a fresh ticket.
+    pub fn rotate_ticket(&self) {
+        if let Ok(new_ticket) = random_hex(32) {
+            if let Ok(mut guard) = self.ticket.lock() {
+                *guard = new_ticket;
+            }
+            self.ticket_used.store(false, Ordering::SeqCst);
+            if let Ok(mut started) = self.ticket_started.lock() {
+                *started = Instant::now();
+            }
+        }
     }
 
     pub fn set_cookie(&self) -> String {
@@ -201,9 +232,17 @@ impl Session {
             if method != "GET" {
                 return Decision::Reject(405, "Method Not Allowed");
             }
-            let fresh = self.started.elapsed().as_secs() <= TICKET_TTL_SECS;
+            let started = match self.ticket_started.lock() {
+                Ok(g) => *g,
+                Err(_) => return Decision::Reject(500, "Internal Server Error"),
+            };
+            let fresh = started.elapsed().as_secs() <= TICKET_TTL_SECS;
+            let current_ticket = match self.ticket.lock() {
+                Ok(g) => g.clone(),
+                Err(_) => return Decision::Reject(500, "Internal Server Error"),
+            };
             let matches = match query_param(target, "ticket") {
-                Some(ticket) => secret_eq(ticket, &self.ticket),
+                Some(ticket) => secret_eq(ticket, &current_ticket),
                 None => false,
             };
             if !fresh || !matches {

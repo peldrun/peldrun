@@ -32,7 +32,12 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_Controls",
     "Win32_System_LibraryLoader",
-    "Win32_UI_HiDpi"
+    "Win32_UI_HiDpi",
+    # Second-instance handoff (WP4-4): named pipes, overlapped I/O with
+    # timeouts, and file-handle read/write for the activation channel.
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_Storage_FileSystem"
 ] }
 
 [target.'cfg(unix)'.dependencies]
