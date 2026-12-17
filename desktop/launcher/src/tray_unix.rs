@@ -114,10 +114,10 @@ pub fn start_tray(
                 }
             })
             .map_err(|e| format!("Cannot spawn tray thread: {}", e))?;
-        return Ok(TrayHandle {
+        Ok(TrayHandle {
             _thread: Some(thread),
             cmd_rx,
-        });
+        })
     }
 
     #[cfg(target_os = "macos")]
@@ -146,8 +146,8 @@ fn load_icon() -> Result<tray_icon::Icon, String> {
         }
     }
     // Fall back to a tiny 1x1 transparent icon so the tray still appears.
-    Ok(tray_icon::Icon::from_rgba(vec![0, 0, 0, 0], 1, 1)
-        .map_err(|e| format!("Cannot build fallback icon: {}", e))?)
+    tray_icon::Icon::from_rgba(vec![0, 0, 0, 0], 1, 1)
+        .map_err(|e| format!("Cannot build fallback icon: {}", e))
 }
 
 #[cfg(target_os = "linux")]
