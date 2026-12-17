@@ -270,8 +270,9 @@ unsafe fn run_tray_thread(
         return;
     }
 
-        // Try to load custom icon from the launcher directory, fallback to default if missing
-    let icon_path = wide("icon.ico");
+    // Try to load the custom icon next to the executable; fallback to the
+    // default system icon if it is missing.
+    let icon_path = icon_path();
     let icon = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::LoadImageW(
             std::ptr::null_mut(),
@@ -344,4 +345,21 @@ unsafe fn run_tray_thread(
 #[cfg(windows)]
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Resolve the tray icon path. Prefers `icon.ico` next to the running
+/// executable so the icon is found regardless of the working directory
+/// (double-click launch, shortcut, elevated start, etc.). Falls back to a
+/// CWD-relative path only when the executable path cannot be resolved.
+#[cfg(windows)]
+fn icon_path() -> Vec<u16> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("icon.ico");
+            if candidate.is_file() {
+                return wide(&candidate.to_string_lossy());
+            }
+        }
+    }
+    wide("icon.ico")
 }

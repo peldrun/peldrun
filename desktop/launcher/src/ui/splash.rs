@@ -48,10 +48,37 @@ const TIMER_ID: usize = 1;
 const TIMER_INTERVAL_MS: u32 = 120;
 
 #[cfg(windows)]
-const WINDOW_WIDTH: i32 = 760;
+const WINDOW_WIDTH: i32 = 900;
 
 #[cfg(windows)]
-const WINDOW_HEIGHT: i32 = 380;
+const WINDOW_HEIGHT: i32 = 600;
+
+#[cfg(windows)]
+const CARD_MARGIN: i32 = 24;
+
+#[cfg(windows)]
+const CARD_RADIUS: i32 = 26;
+
+#[cfg(windows)]
+const CONTENT_LEFT: i32 = 76;
+
+#[cfg(windows)]
+const CONTENT_RIGHT: i32 = 824;
+
+#[cfg(windows)]
+const CONTENT_CENTER_X: i32 = 450;
+
+#[cfg(windows)]
+const LOGO_SIZE: i32 = 140;
+
+#[cfg(windows)]
+const LOGO_TOP: i32 = 72;
+
+#[cfg(windows)]
+const PROGRESS_BAR_TOP: i32 = 442;
+
+#[cfg(windows)]
+const PROGRESS_BAR_HEIGHT: i32 = 18;
 
 // Win32 COLORREF values use 0x00BBGGRR ordering.
 #[cfg(windows)]
@@ -82,12 +109,73 @@ struct SplashState {
     subtitle_font: windows_sys::Win32::Graphics::Gdi::HFONT,
     body_font: windows_sys::Win32::Graphics::Gdi::HFONT,
     small_font: windows_sys::Win32::Graphics::Gdi::HFONT,
+    logo: Option<windows_sys::Win32::UI::WindowsAndMessaging::HICON>,
     seen_start: std::cell::Cell<bool>,
+}
+
+#[cfg(windows)]
+impl Drop for SplashState {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Graphics::Gdi::DeleteObject;
+        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+        unsafe {
+            if !self.title_font.is_null() {
+                let _ = DeleteObject(self.title_font as _);
+            }
+            if !self.subtitle_font.is_null() {
+                let _ = DeleteObject(self.subtitle_font as _);
+            }
+            if !self.body_font.is_null() {
+                let _ = DeleteObject(self.body_font as _);
+            }
+            if !self.small_font.is_null() {
+                let _ = DeleteObject(self.small_font as _);
+            }
+            if let Some(hicon) = self.logo {
+                let _ = DestroyIcon(hicon);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn logo_path() -> Vec<u16> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("icon.ico");
+            if candidate.is_file() {
+                return wide(&candidate.to_string_lossy());
+            }
+        }
+    }
+    wide("icon.ico")
+}
+
+#[cfg(windows)]
+unsafe fn load_logo() -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HICON> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{LoadImageW, IMAGE_ICON, LR_LOADFROMFILE};
+
+    let path = logo_path();
+    let handle = LoadImageW(
+        std::ptr::null_mut(),
+        path.as_ptr(),
+        IMAGE_ICON,
+        LOGO_SIZE,
+        LOGO_SIZE,
+        LR_LOADFROMFILE,
+    );
+
+    if handle.is_null() {
+        None
+    } else {
+        Some(handle)
+    }
 }
 
 #[cfg(windows)]
@@ -285,16 +373,18 @@ unsafe fn draw_label(
     font: windows_sys::Win32::Graphics::Gdi::HFONT,
     color: u32,
     alignment: u32,
+    letter_spacing: i32,
 ) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::{
-        DrawTextW, SelectObject, SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_NOPREFIX,
-        DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
+        DrawTextW, SelectObject, SetBkMode, SetTextCharacterExtra, SetTextColor,
+        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
     };
 
     let old_font = SelectObject(hdc, font as _);
     let _ = SetBkMode(hdc, TRANSPARENT as i32);
     let _ = SetTextColor(hdc, color);
+    let _ = SetTextCharacterExtra(hdc, letter_spacing);
 
     let mut rect = RECT {
         left: bounds.left,
@@ -318,71 +408,132 @@ unsafe fn draw_label(
 }
 
 #[cfg(windows)]
+unsafe fn draw_logo(hdc: windows_sys::Win32::Graphics::Gdi::HDC, state: &SplashState) {
+    let logo_left = CONTENT_CENTER_X - LOGO_SIZE / 2;
+    let logo_top = LOGO_TOP;
+
+    match state.logo {
+        Some(hicon) => {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{DrawIconEx, DI_NORMAL};
+
+            let _ = DrawIconEx(
+                hdc,
+                logo_left,
+                logo_top,
+                hicon,
+                LOGO_SIZE,
+                LOGO_SIZE,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+        }
+        None => {
+            draw_fallback_logo(hdc, logo_left, logo_top, LOGO_SIZE);
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn draw_fallback_logo(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    top: i32,
+    size: i32,
+) {
+    draw_round_rect(
+        hdc,
+        DrawBounds::new(left, top, left + size, top + size),
+        size / 4,
+        ACCENT_COLOR,
+        ACCENT_COLOR,
+    );
+
+    // Two bars matching the tray icon proportions.
+    let bar_x = left + (size * 10) / 32;
+    let bar_right = left + (size * 22) / 32;
+    let bar1_top = top + (size * 8) / 32;
+    let bar1_bottom = top + (size * 11) / 32;
+    let bar2_top = top + (size * 16) / 32;
+    let bar2_bottom = top + (size * 24) / 32;
+
+    draw_rect(hdc, bar_x, bar1_top, bar_right, bar1_bottom, TEXT_COLOR);
+    draw_rect(hdc, bar_x, bar2_top, bar_right, bar2_bottom, TEXT_COLOR);
+}
+
+#[cfg(windows)]
 unsafe fn paint_splash(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     state: &SplashState,
 ) {
-    use windows_sys::Win32::Graphics::Gdi::{DT_LEFT, DT_RIGHT};
+    use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_LEFT, DT_RIGHT};
 
-    // Paint the entire client area on every refresh to prevent stale pixels.
+    // 1. Window background
     draw_rect(hdc, 0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, BACKGROUND_COLOR);
 
-    // Main panel and its fine outline.
+    // 2. Card panel
     draw_round_rect(
         hdc,
-        DrawBounds::new(10, 10, WINDOW_WIDTH - 10, WINDOW_HEIGHT - 10),
-        22,
+        DrawBounds::new(
+            CARD_MARGIN,
+            CARD_MARGIN,
+            WINDOW_WIDTH - CARD_MARGIN,
+            WINDOW_HEIGHT - CARD_MARGIN,
+        ),
+        CARD_RADIUS,
         SURFACE_COLOR,
         LINE_COLOR,
     );
 
-    // Thin accent rule and compact brand mark.
+    // 3. Accent rule at the top of the card
     draw_round_rect(
         hdc,
-        DrawBounds::new(42, 14, WINDOW_WIDTH - 42, 18),
+        DrawBounds::new(CONTENT_LEFT, 36, CONTENT_RIGHT, 40),
         2,
         ACCENT_COLOR,
         ACCENT_COLOR,
     );
-    draw_round_rect(
-        hdc,
-        DrawBounds::new(54, 43, 86, 75),
-        9,
-        ACCENT_COLOR,
-        ACCENT_COLOR,
-    );
-    draw_rect(hdc, 64, 51, 76, 54, TEXT_COLOR);
-    draw_rect(hdc, 64, 59, 76, 67, TEXT_COLOR);
 
-    draw_label(
-        hdc,
-        "DESKTOP ENVIRONMENT",
-        DrawBounds::new(102, 43, 420, 75),
-        state.small_font,
-        MUTED_COLOR,
-        DT_LEFT,
-    );
+    // 4. Logo (centered)
+    draw_logo(hdc, state);
 
+    // 5. Title
     draw_label(
         hdc,
         "PELDRUN",
-        DrawBounds::new(52, 91, 706, 145),
+        DrawBounds::new(CONTENT_LEFT, 232, CONTENT_RIGHT, 302),
         state.title_font,
         TEXT_COLOR,
-        DT_LEFT,
+        DT_CENTER,
+        0,
     );
 
+    // 6. Subtitle (uppercase with letter spacing)
+    draw_label(
+        hdc,
+        "DESKTOP ENVIRONMENT",
+        DrawBounds::new(CONTENT_LEFT, 312, CONTENT_RIGHT, 336),
+        state.subtitle_font,
+        MUTED_COLOR,
+        DT_CENTER,
+        3,
+    );
+
+    // 7. Tagline
     draw_label(
         hdc,
         "Preparing your workspace",
-        DrawBounds::new(55, 148, 706, 178),
-        state.subtitle_font,
+        DrawBounds::new(CONTENT_LEFT, 352, CONTENT_RIGHT, 380),
+        state.body_font,
         MUTED_COLOR,
-        DT_LEFT,
+        DT_CENTER,
+        0,
     );
 
-    draw_rect(hdc, 54, 195, 706, 196, LINE_COLOR);
+    // 8. First divider
+    draw_rect(hdc, CONTENT_LEFT, 400, CONTENT_RIGHT, 401, LINE_COLOR);
 
+    // 9. Progress section
     let snapshot = state.reporter.snapshot();
     let percent = snapshot.percent().min(100) as i32;
     let stage = snapshot
@@ -392,78 +543,92 @@ unsafe fn paint_splash(
 
     draw_label(
         hdc,
-        "STARTUP STATUS",
-        DrawBounds::new(54, 209, 300, 231),
+        "STARTUP PROGRESS",
+        DrawBounds::new(CONTENT_LEFT, 412, CONTENT_CENTER_X, 432),
         state.small_font,
         MUTED_COLOR,
         DT_LEFT,
-    );
-
-    draw_label(
-        hdc,
-        stage,
-        DrawBounds::new(54, 233, 570, 263),
-        state.body_font,
-        TEXT_COLOR,
-        DT_LEFT,
+        2,
     );
 
     draw_label(
         hdc,
         &format!("{}%", percent),
-        DrawBounds::new(620, 233, 706, 263),
-        state.body_font,
+        DrawBounds::new(CONTENT_CENTER_X, 412, CONTENT_RIGHT, 432),
+        state.subtitle_font,
         ACCENT_COLOR,
         DT_RIGHT,
+        0,
     );
 
-    // Custom progress bar: no native progress control or system theme colors.
+    // Track
     draw_round_rect(
         hdc,
-        DrawBounds::new(54, 278, 706, 292),
-        7,
+        DrawBounds::new(
+            CONTENT_LEFT,
+            PROGRESS_BAR_TOP,
+            CONTENT_RIGHT,
+            PROGRESS_BAR_TOP + PROGRESS_BAR_HEIGHT,
+        ),
+        PROGRESS_BAR_HEIGHT / 2,
         TRACK_COLOR,
         TRACK_COLOR,
     );
 
-    let progress_width = (652 * percent) / 100;
+    // Fill
+    let content_width = CONTENT_RIGHT - CONTENT_LEFT;
+    let progress_width = (content_width * percent) / 100;
     if progress_width > 0 {
         draw_round_rect(
             hdc,
-            DrawBounds::new(54, 278, 54 + progress_width, 292),
-            7,
+            DrawBounds::new(
+                CONTENT_LEFT,
+                PROGRESS_BAR_TOP,
+                CONTENT_LEFT + progress_width,
+                PROGRESS_BAR_TOP + PROGRESS_BAR_HEIGHT,
+            ),
+            PROGRESS_BAR_HEIGHT / 2,
             ACCENT_COLOR,
             ACCENT_COLOR,
         );
     }
 
+    // Stage label
     draw_label(
         hdc,
-        "This may take a few moments",
-        DrawBounds::new(54, 300, 706, 321),
-        state.small_font,
-        MUTED_COLOR,
+        stage,
+        DrawBounds::new(CONTENT_LEFT, 474, CONTENT_RIGHT, 498),
+        state.body_font,
+        TEXT_COLOR,
         DT_LEFT,
+        0,
     );
 
-    draw_rect(hdc, 54, 333, 706, 334, LINE_COLOR);
+    // 10. Second divider
+    draw_rect(hdc, CONTENT_LEFT, 522, CONTENT_RIGHT, 523, LINE_COLOR);
+
+    // 11. Footer
+    let version = env!("CARGO_PKG_VERSION");
+    let footer_left = format!("PELDRUN  /  v{}", version);
 
     draw_label(
         hdc,
-        "PELDRUN  /  DESKTOP LAUNCHER",
-        DrawBounds::new(54, 341, 430, 365),
+        &footer_left,
+        DrawBounds::new(CONTENT_LEFT, 534, CONTENT_CENTER_X, 558),
         state.small_font,
         MUTED_COLOR,
         DT_LEFT,
+        2,
     );
 
     draw_label(
         hdc,
         "PLEASE KEEP THIS WINDOW OPEN",
-        DrawBounds::new(430, 341, 706, 365),
+        DrawBounds::new(CONTENT_CENTER_X, 534, CONTENT_RIGHT, 558),
         state.small_font,
         MUTED_COLOR,
         DT_RIGHT,
+        2,
     );
 }
 
@@ -494,7 +659,7 @@ unsafe fn create_font(
 
 #[cfg(windows)]
 unsafe fn run_splash(reporter: Arc<Reporter>) {
-    use windows_sys::Win32::Graphics::Gdi::{DeleteObject, InvalidateRect, UpdateWindow};
+    use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
@@ -546,10 +711,11 @@ unsafe fn run_splash(reporter: Arc<Reporter>) {
         return;
     }
 
-    let title_font = create_font(-46, 700);
-    let subtitle_font = create_font(-20, 400);
-    let body_font = create_font(-17, 500);
+    let title_font = create_font(-56, 700);
+    let subtitle_font = create_font(-14, 600);
+    let body_font = create_font(-19, 400);
     let small_font = create_font(-12, 500);
+    let logo = load_logo();
 
     let state = Box::new(SplashState {
         reporter,
@@ -557,6 +723,7 @@ unsafe fn run_splash(reporter: Arc<Reporter>) {
         subtitle_font,
         body_font,
         small_font,
+        logo,
         seen_start: std::cell::Cell::new(false),
     });
 
@@ -577,11 +744,7 @@ unsafe fn run_splash(reporter: Arc<Reporter>) {
         DispatchMessageW(&message);
     }
 
-    let _ = DeleteObject(title_font as _);
-    let _ = DeleteObject(subtitle_font as _);
-    let _ = DeleteObject(body_font as _);
-    let _ = DeleteObject(small_font as _);
-
-    let _ = UnregisterClassW(class_name.as_ptr(), instance);
+    // `drop(state)` runs SplashState::drop which frees the HICON and the HFONTs.
     drop(state);
+    let _ = UnregisterClassW(class_name.as_ptr(), instance);
 }
