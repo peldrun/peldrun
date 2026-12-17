@@ -185,13 +185,6 @@ fn serve_loop(
                 let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
                 let answer = handle_connection(&stream, &ipc_token, &session, &reporter);
-                if matches!(&answer, Answer::Ok(_)) {
-                    // The URL we are about to send contains the current
-                    // bootstrap ticket. Rotate so a captured URL cannot be
-                    // replayed later and the next activation gets a fresh
-                    // ticket of its own.
-                    session.rotate_ticket();
-                }
                 let _ = reply(&stream, &answer);
             }
             Err(_) if shutdown.load(Ordering::SeqCst) => return,
@@ -203,7 +196,7 @@ fn serve_loop(
 fn handle_connection(
     stream: &TcpStream,
     ipc_token: &str,
-    session: &Arc<Session>,
+    _session: &Arc<Session>,
     reporter: &Arc<Reporter>,
 ) -> Answer {
     let mut line = String::new();
@@ -225,7 +218,10 @@ fn handle_connection(
         return Answer::Error("invalid activation token".into());
     }
     match reporter.snapshot().phase {
-        Phase::Running => Answer::Ok(session.bootstrap_url()),
+        // The browser already holds the valid session cookie from the initial
+        // bootstrap. We just need to bring the window to the foreground at the
+        // stable public origin. No new bootstrap ticket is needed or wanted.
+        Phase::Running => Answer::Ok("http://127.0.0.1:13088/".to_string()),
         Phase::Starting => Answer::Booting,
         other => Answer::Error(format!(
             "primary is not accepting activations (phase: {})",

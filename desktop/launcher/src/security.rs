@@ -164,21 +164,11 @@ impl Session {
         )
     }
 
-    /// Replace the one-time bootstrap ticket with a fresh random value and
-    /// reset its freshness window. Called by the IPC server every time it
-    /// hands a bootstrap URL to a second launcher, so a captured URL cannot
-    /// be replayed later and the next activation gets a fresh ticket.
-    pub fn rotate_ticket(&self) {
-        if let Ok(new_ticket) = random_hex(32) {
-            if let Ok(mut guard) = self.ticket.lock() {
-                *guard = new_ticket;
-            }
-            self.ticket_used.store(false, Ordering::SeqCst);
-            if let Ok(mut started) = self.ticket_started.lock() {
-                *started = Instant::now();
-            }
-        }
-    }
+    // Note: Ticket rotation is intentionally omitted here. The handoff
+    // protocol now returns the stable base URL (http://127.0.0.1:13088/),
+    // relying on the existing valid session cookie. This entirely avoids
+    // any race conditions or "403 Forbidden" errors from rotating the
+    // one-time bootstrap ticket during activation.
 
     pub fn set_cookie(&self) -> String {
         format!(

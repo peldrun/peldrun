@@ -1,7 +1,7 @@
 // desktop/launcher/src/probe.rs
 // Minimal HTTP probing and readiness waiting (std only, no HTTP client crate).
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::Child;
@@ -12,6 +12,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 // Issue a single GET and return the HTTP status code, if the server answered.
 // extra_headers must already be CRLF-terminated lines, or an empty string.
+// Uses BufReader to robustly parse headers line-by-line, avoiding failures
+// from fragmented TCP packets or slow/large Dev Server responses.
 pub fn status_with_headers(
     addr: SocketAddr,
     path: &str,
@@ -26,18 +28,38 @@ pub fn status_with_headers(
         path, addr, extra_headers
     );
     stream.write_all(request.as_bytes()).ok()?;
-    let mut buf = [0u8; 1024];
-    let n = stream.read(&mut buf).ok()?;
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let line = head.lines().next()?;
-    let mut parts = line.split_whitespace();
-    parts.next()?; // HTTP version token
+
+    // Wrap in BufReader for safe, line-by-line header parsing.
+    let mut reader = std::io::BufReader::new(stream);
+    let mut first_line = String::new();
+
+    // 1. Read the HTTP status line.
+    reader.read_line(&mut first_line).ok()?;
+    let mut parts = first_line.split_whitespace();
+    parts.next()?; // Skip HTTP version token (e.g., "HTTP/1.1")
     let code = parts.next()?.parse::<u16>().ok()?;
-    // Drain the body before closing: we sent Connection: close, and closing
-    // with unread data in the receive buffer makes the OS emit RST, which the
-    // peer would log as a spurious connection-reset error. The cap bounds the
-    // work if an endpoint misbehaves; read timeouts still apply per read.
+
+    // 2. Read remaining headers until we hit an empty line (\r\n\r\n).
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break, // EOF reached
+            Ok(_) => {
+                if line.trim().is_empty() {
+                    break; // End of headers
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    // 3. Drain the response body to prevent RST on close.
+    // We sent Connection: close; closing with unread data makes the OS emit RST,
+    // which the peer logs as a spurious connection-reset error.
+    let mut stream = reader.into_inner();
     let mut drained: u64 = 0;
+    let mut buf = [0u8; 4096];
     while drained < 4 * 1024 * 1024 {
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -45,6 +67,7 @@ pub fn status_with_headers(
             Err(_) => break,
         }
     }
+
     Some(code)
 }
 
