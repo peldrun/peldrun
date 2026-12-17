@@ -71,11 +71,11 @@ fn run_tray_linux(
     })));
 
     let cmd_tx_click = cmd_tx.clone();
-    TrayIconEvent::set_event_handler(Some(Arc::new(move |event: TrayIconEvent| {
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if matches!(event, TrayIconEvent::DoubleClick { .. }) {
             let _ = cmd_tx_click.send(TrayCommand::OpenBrowser);
         }
-    })));
+    }));
 
     let _ = reporter;
     event_loop.run(move |_event, _elwt, control_flow| {
