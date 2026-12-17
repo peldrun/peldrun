@@ -11,6 +11,7 @@ DEFERRED (design postponed), OPEN (owner decision required).
 | 2026-12-16 | D2 Node runtime | ACCEPTED: ship pinned Node 22 LTS with the package |
 | 2026-12-16 | D7 Build Node version | ACCEPTED: pin CI to Node 22 LTS |
 | 2026-12-16 | D8 Verification order | ACCEPTED: Windows x64 first |
+| 2026-12-17 | Phase 2 gate (Windows x64) | PASSED: packaged launcher runs with embedded Python + Node 22.24.0 (see GATE-2.md) |
 
 ## D1 - Ports and Origin Strategy [ACCEPTED]
 
@@ -37,7 +38,7 @@ Requirements on the proxy:
 - If the stable public port is occupied, fail with a clear message (it cannot
   move without losing the origin).
 
-## D2 - Node Runtime for the Frontend [ACCEPTED]
+## D2 - Node Runtime for the Frontend [ACCEPTED / IMPLEMENTED 2026-12-17]
 
 Decision: distribute an exact Node.js 22 LTS version per platform/arch as a new
 environment component, downloaded and sha256-verified with the same machinery

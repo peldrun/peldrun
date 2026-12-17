@@ -10,6 +10,8 @@ publish = false
 ctrlc = "3.4"
 # OS CSPRNG for session tokens. Never use a pseudo-random generator here.
 getrandom = "0.2"
+# Environment manifest (env.json) parsing; reused later by the local status API.
+serde_json = "1"
 
 # POSIX only: Windows uses a named mutex and needs no file locking crate.
 [target.'cfg(not(windows))'.dependencies]

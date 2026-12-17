@@ -36,6 +36,9 @@ pub fn status_with_headers(
 }
 
 // Poll until the service answers acceptably, or fail with a diagnostic.
+// Stable internal probe contract; the parameter list mirrors the readiness
+// checks performed here. Grouping into a struct is tracked for the test phase.
+#[allow(clippy::too_many_arguments)]
 pub fn wait_ready(
     name: &str,
     child: &mut Child,
@@ -52,6 +55,9 @@ pub fn wait_ready(
 // Same wait loop, with extra request headers for services behind a guard.
 // The child is checked on every iteration so a crash is reported immediately
 // instead of waiting for the full timeout.
+// Same rationale as wait_ready: stable internal contract; refactoring the
+// signature would churn every call site without behavioural benefit.
+#[allow(clippy::too_many_arguments)]
 pub fn wait_ready_with_headers(
     name: &str,
     child: &mut Child,

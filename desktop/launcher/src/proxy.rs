@@ -151,7 +151,7 @@ fn read_line<R: BufRead>(reader: &mut R, cap: usize) -> io::Result<Vec<u8>> {
 
 fn trim_eol(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
-    text.trim_end_matches(|c| c == '\r' || c == '\n').to_string()
+    text.trim_end_matches(['\r', '\n']).to_string()
 }
 
 // None means a clean EOF between requests (normal keep-alive close).
@@ -419,7 +419,7 @@ fn write_request_head<W: Write>(
             {
                 continue;
             }
-        } else if is_hop_by_hop(name) || dropped.iter().any(|d| *d == lower) {
+        } else if is_hop_by_hop(name) || dropped.contains(&lower) {
             continue;
         }
         out.push_str(name);
@@ -554,7 +554,7 @@ fn exchange(
             {
                 continue;
             }
-        } else if is_hop_by_hop(name) || dropped.iter().any(|d| *d == lower) {
+        } else if is_hop_by_hop(name) || dropped.contains(&lower) {
             continue;
         }
         out.push_str(name);

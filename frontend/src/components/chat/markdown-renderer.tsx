@@ -469,7 +469,7 @@ function MarkdownRendererInner({
           },
 
           p({ children }: any) {
-            return <p className="mb-2 leading-relaxed text-sm">{children}</p>;
+            return <p className="mb-2 leading-relaxed text-sm" dir="auto">{children}</p>;
           },
 
           ul({ children }: any) {

@@ -571,11 +571,16 @@ class ImageSearchTool(BaseTool):
         image_urls: List[str] = []
         image_metadata: List[Dict[str, Any]] = []
 
-        # Determine the backend base URL for proxy links. The proxy
-        # endpoint runs on the same backend that hosts this tool, so
-        # a well-known local default is used. Override via the
-        # PELDRUN_PROXY_BASE environment variable when the backend
-        # runs on a non-default host/port (e.g. in production).
+        # Base URL for gallery proxy links, rendered by the browser UI
+        # which holds the launcher session cookie.
+        #
+        # The desktop launcher injects PELDRUN_PROXY_BASE with its stable
+        # public origin (http://127.0.0.1:13088), so the links resolve to
+        # the launcher proxy and the cookie is sent automatically. The
+        # 8088 default applies only to a standalone development backend
+        # started without the launcher. CLI downloads of these links are
+        # not supported under the launcher (session cookie required);
+        # agent-side downloads use auto_download or the upstream URL.
         import os as _os
         _proxy_base = (
             _os.environ.get("PELDRUN_PROXY_BASE", "http://127.0.0.1:8088")

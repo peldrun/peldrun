@@ -48,6 +48,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { stageNodeRuntime } from "./lib/node-runtime.mjs";
 
 const IS_WIN = process.platform === "win32";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -927,6 +928,15 @@ log(`Python ${process.version} on ${os.type()} ${os.release()}`);
 cleanLeftoverPipDirs();
 
 const { py, asset } = await stagePython();
+const nodeInfo = await stageNodeRuntime({
+  config,
+  platformKey: KEY,
+  isWin: IS_WIN,
+  envDir: ENV_DIR,
+  cacheDir: CACHE,
+  log,
+  tar: TAR,
+});
 const lockFile = await installLock(py);
 const hasBrowsers = await installBrowsers(py);
 trimSitePackages(py);
@@ -939,6 +949,8 @@ const id = createHash("sha256")
       key: KEY,
       lock: sha256(lockFile),
       python: asset,
+      node: nodeInfo.version,
+      nodeSha256: nodeInfo.sha256,
       revision: config.envRevision,
       trimmed: process.env.PELDRUN_NO_TRIM !== "1",
       browsers: hasBrowsers,
@@ -953,6 +965,9 @@ const info = {
   id,
   platform: KEY,
   python: IS_WIN ? "python/python.exe" : "python/bin/python3",
+  node: nodeInfo.rel,
+  nodeVersion: nodeInfo.version,
+  nodeSha256: nodeInfo.sha256,
   hasBrowsers,
   source: ENV_SOURCE,
   verified: !UNVERIFIED,

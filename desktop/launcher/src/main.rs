@@ -14,16 +14,18 @@
 //   1. PELDRUN_STORAGE_ROOT environment override (explicit opt-in)
 //   2. per-OS user data directory: <userData>/PELDRUN/peldrun-home/storage
 //
-// Node is taken from PATH for this development scaffold. The packaged app ships
-// a pinned Node runtime instead (decision D2).
+// Runtimes are resolved from the environment manifest (env.json) written by
+// prepare-env.mjs. Packaged builds never fall back to system interpreters (D2).
 //
 // Children are contained by a Job Object on Windows and by process groups on
 // POSIX, so a force-killed launcher cannot orphan the services.
 
 mod job;
+mod paths;
 mod ports;
 mod probe;
 mod proxy;
+mod runtime;
 mod security;
 mod services;
 mod single_instance;
@@ -71,9 +73,22 @@ impl Supervisor {
         command: &mut Command,
         log_dir: &Path,
     ) -> Result<usize, String> {
-        let service = spawn_service(name, command, log_dir)?;
+        let mut service = spawn_service(name, command, log_dir)?;
         if let Err(message) = self.job.assign(&service.child) {
-            println!("[WARN] {} is not contained by the launcher job: {}", name, message);
+            // An uncontained child can outlive a force-killed launcher, so this
+            // is fatal by default. PELDRUN_ALLOW_UNCONTAINED=1 is a development
+            // escape hatch for sandboxes with restricted parent jobs.
+            if !matches!(std::env::var("PELDRUN_ALLOW_UNCONTAINED").as_deref(), Ok("1")) {
+                stop_all(std::slice::from_mut(&mut service));
+                return Err(format!(
+                    "{} could not be contained by the launcher job: {}. Set PELDRUN_ALLOW_UNCONTAINED=1 to run uncontained (development only).",
+                    name, message
+                ));
+            }
+            println!(
+                "[WARN] {} is not contained by the launcher job: {} (PELDRUN_ALLOW_UNCONTAINED=1)",
+                name, message
+            );
         }
         ok(&format!("{} started (pid {})", name, service.child.id()));
         self.services.push(service);
@@ -95,28 +110,6 @@ impl Drop for Supervisor {
     }
 }
 
-// Walk up from the working directory (then the executable) to find the repo.
-fn find_repo_root() -> Result<PathBuf, String> {
-    let mut starts = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        starts.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            starts.push(parent.to_path_buf());
-        }
-    }
-    for start in starts {
-        for dir in start.ancestors() {
-            if dir.join("backend").join("omweb").join("main.py").is_file()
-                && dir.join("desktop").is_dir()
-            {
-                return Ok(dir.to_path_buf());
-            }
-        }
-    }
-    Err("Could not locate the repository root (expected backend/omweb/main.py).".to_string())
-}
 
 // Per-OS user data root, equivalent to Electron's app.getPath("userData")
 // for the PELDRUN product name.
@@ -151,47 +144,7 @@ fn resolve_storage_root() -> Result<PathBuf, String> {
     Ok(user_data_dir()?.join("peldrun-home").join("storage"))
 }
 
-// Node runtime resolution (decision D2).
-//
-// The packaged app ships a pinned Node inside the environment directory. The
-// system Node is a development fallback only, and it is reported loudly: a
-// release build must never depend on whatever the user happens to have in PATH.
-fn embedded_node_path(root: &Path) -> PathBuf {
-    let base = root.join("desktop").join("build").join("env").join("node");
-    if cfg!(windows) {
-        base.join("node.exe")
-    } else {
-        base.join("bin").join("node")
-    }
-}
 
-fn node_version(node: &Path) -> Result<String, String> {
-    let output = Command::new(node)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("Cannot run Node at {}: {}", node.display(), e))?;
-    if !output.status.success() {
-        return Err(format!("Node at {} did not report its version.", node.display()));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-fn resolve_node(root: &Path) -> Result<(PathBuf, String), String> {
-    let embedded = embedded_node_path(root);
-    if embedded.is_file() {
-        let version = node_version(&embedded)?;
-        return Ok((embedded, version));
-    }
-    let system = PathBuf::from("node");
-    let version = node_version(&system).map_err(|_| {
-        "Node runtime not found. Run: node desktop/scripts/prepare-env.mjs".to_string()
-    })?;
-    println!(
-        "[WARN] Embedded Node is missing; using system Node {} from PATH. Development only: a packaged build must ship the pinned runtime (D2).",
-        version
-    );
-    Ok((system, version))
-}
 
 // The backend binds an OS-assigned port itself and reports it through a file,
 // which removes any port reservation race.
@@ -200,7 +153,7 @@ fn resolve_node(root: &Path) -> Result<(PathBuf, String), String> {
 // rejects any request that did not come through the launcher proxy, so a local
 // process cannot bypass the session checks by dialling the internal port.
 fn backend_command(
-    root: &Path,
+    backend_dir: &Path,
     python: &Path,
     storage: &Path,
     browsers: &Path,
@@ -245,7 +198,7 @@ fn backend_command(
     let mut cmd = Command::new(python);
     cmd.arg("-c")
         .arg(code)
-        .current_dir(root.join("backend"))
+        .current_dir(backend_dir)
         // Isolation: never let user-site or foreign Python config leak in.
         .env_remove("PYTHONPATH")
         .env_remove("PYTHONHOME")
@@ -256,12 +209,17 @@ fn backend_command(
         .env("PELDRUN_STORAGE_ROOT", storage)
         .env("PLAYWRIGHT_BROWSERS_PATH", browsers)
         .env("PELDRUN_PORT_FILE", port_file)
-        .env("PELDRUN_INTERNAL_TOKEN", internal_token);
+        .env("PELDRUN_INTERNAL_TOKEN", internal_token)
+        // Backend-generated absolute URLs (image-proxy gallery links in tool
+        // output) must target the stable public origin, never the dynamic
+        // internal port or a legacy development port. The browser holds the
+        // session cookie for this origin, so gallery requests authenticate.
+        .env("PELDRUN_PROXY_BASE", format!("http://127.0.0.1:{}", PUBLIC_PORT));
     cmd
 }
 
 fn frontend_command(
-    root: &Path,
+    layout: &paths::Layout,
     node: &Path,
     mode: FrontendMode,
     port: u16,
@@ -271,7 +229,7 @@ fn frontend_command(
     let mut cmd = Command::new(node);
     match mode {
         FrontendMode::Standalone => {
-            let dir = root.join("desktop").join("build").join("frontend");
+            let dir = layout.frontend_standalone_dir.clone();
             cmd.arg(dir.join("server.js"))
                 .current_dir(&dir)
                 .env("NODE_ENV", "production")
@@ -283,7 +241,10 @@ fn frontend_command(
                 .env("PELDRUN_BACKEND_URL", backend_url);
         }
         FrontendMode::Development => {
-            let dir = root.join("frontend");
+            let dir = layout
+                .frontend_dev_dir
+                .clone()
+                .expect("development frontend dir exists only in development mode");
             cmd.arg(dir.join("node_modules").join("next").join("dist").join("bin").join("next"))
                 .arg("dev")
                 .arg("-p")
@@ -362,29 +323,29 @@ fn run() -> Result<(), String> {
     let user_data = user_data_dir()?;
     let _instance_guard = single_instance::acquire(&user_data)?;
 
-    let root = find_repo_root()?;
-    ok(&format!("Repository root: {}", root.display()));
+    let layout = paths::Layout::discover(&user_data)?;
+    ok(&format!("Mode: {} (root: {})", layout.mode.label(), layout.root.display()));
+    ok(&format!("Resources: {}", layout.resources.display()));
 
-    // Windows-first per decision D8; cross-platform interpreter paths come later.
-    let python = root.join("desktop").join("build").join("env").join("python").join("python.exe");
-    if !python.is_file() {
-        return Err("Embedded Python not found. Run: node desktop/scripts/prepare-env.mjs".to_string());
-    }
-    ok("Embedded Python runtime found");
+    let rt = runtime::resolve(&layout)?;
+    let python = rt.python.clone();
+    let node = rt.node.clone();
+    ok(&format!("Python runtime: {}", python.display()));
 
-    if !root.join("backend").join("omweb").join("main.py").is_file() {
-        return Err("backend/omweb/main.py not found".to_string());
+    if !layout.backend_dir.join("omweb").join("main.py").is_file() {
+        return Err(format!(
+            "backend/omweb/main.py not found under {}",
+            layout.backend_dir.display()
+        ));
     }
     ok("Backend source found");
+    ok(&format!("Node runtime {} at {}", rt.node_version, node.display()));
 
-    let (node, node_ver) = resolve_node(&root)?;
-    ok(&format!("Node runtime {} at {}", node_ver, node.display()));
-
-    let standalone = root.join("desktop").join("build").join("frontend").join("server.js");
-    let dev_bin = root.join("frontend").join("node_modules").join("next").join("dist").join("bin").join("next");
+    let standalone = layout.frontend_standalone_dir.join("server.js");
+    let dev_bin = layout.frontend_dev_bin();
     let mode = if standalone.is_file() {
         FrontendMode::Standalone
-    } else if dev_bin.is_file() {
+    } else if dev_bin.as_ref().is_some_and(|p| p.is_file()) {
         FrontendMode::Development
     } else {
         return Err("Frontend not found. Run 'npm ci' in frontend/, or build the standalone server.".to_string());
@@ -410,20 +371,17 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("Cannot create storage dir {}: {}", storage.display(), e))?;
     ok(&format!("Storage root: {}", storage.display()));
 
-    // Launcher scratch space stays in the repository workspace.
-    let dev_data = root.join("desktop").join("launcher").join(".dev-data");
-    let log_dir = dev_data.join("logs");
-    std::fs::create_dir_all(&dev_data)
-        .map_err(|e| format!("Cannot create {}: {}", dev_data.display(), e))?;
-    let port_file = dev_data.join("backend.port");
+    // Scratch space: repository workspace in development (keeps the recorded
+    // security-test paths working), user data directory in packaged mode so a
+    // read-only install directory is never written to.
+    let state_dir = layout.state_dir.clone();
+    let log_dir = layout.log_dir.clone();
+    std::fs::create_dir_all(&state_dir)
+        .map_err(|e| format!("Cannot create {}: {}", state_dir.display(), e))?;
+    let port_file = state_dir.join("backend.port");
     let _ = std::fs::remove_file(&port_file);
 
-    let env_browsers = root.join("desktop").join("build").join("env").join("browsers");
-    let browsers = if env_browsers.is_dir() {
-        env_browsers
-    } else {
-        root.join(".playwright-browsers")
-    };
+    let browsers = layout.browsers_dir.clone();
 
     // Everything spawned from here on is cleaned up automatically on exit.
     let mut supervisor = Supervisor::new()?;
@@ -431,7 +389,7 @@ fn run() -> Result<(), String> {
     println!("Starting backend on an OS-assigned loopback port ...");
     let backend_idx = supervisor.start(
         "backend",
-        &mut backend_command(&root, &python, &storage, &browsers, &port_file, session.internal_token()),
+        &mut backend_command(&layout.backend_dir, &python, &storage, &browsers, &port_file, session.internal_token()),
         &log_dir,
     )?;
     let backend_port = ports::read_port_file(
@@ -470,7 +428,7 @@ fn run() -> Result<(), String> {
         println!("Starting frontend on 127.0.0.1:{} (attempt {}) ...", port, attempt);
         let idx = supervisor.start(
             "frontend",
-            &mut frontend_command(&root, &node, mode, port, backend_port),
+            &mut frontend_command(&layout, &node, mode, port, backend_port),
             &log_dir,
         )?;
         let log = supervisor.services[idx].log_path.clone();
@@ -504,7 +462,7 @@ fn run() -> Result<(), String> {
     let frontend_addr = SocketAddr::from((ports::LOOPBACK, frontend_port));
     ok(&format!("Frontend internal port: {}", frontend_port));
     // Symmetric diagnostics: the security tests need both internal ports.
-    let _ = std::fs::write(dev_data.join("frontend.port"), frontend_port.to_string());
+    let _ = std::fs::write(state_dir.join("frontend.port"), frontend_port.to_string());
 
     let proxy = proxy::Proxy::start(
         public_listener,

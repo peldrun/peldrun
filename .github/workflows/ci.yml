@@ -101,3 +101,29 @@ jobs:
           push: false
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,scope=frontend,mode=max
+
+  launcher:
+    name: Rust launcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    defaults:
+      run:
+        working-directory: desktop/launcher
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/launcher
+      - name: cargo check
+        run: cargo check --all-targets
+      - name: cargo clippy (warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test
