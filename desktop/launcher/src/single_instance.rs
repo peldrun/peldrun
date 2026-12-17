@@ -53,8 +53,11 @@ pub fn acquire(user_data: &Path) -> Result<InstanceGuard, String> {
     std::fs::create_dir_all(user_data)
         .map_err(|e| format!("Cannot create {}: {}", user_data.display(), e))?;
     let path = user_data.join("launcher.lock");
+    // Lock file: its content is irrelevant and must persist across runs; the
+    // flock is held on the inode. Create if missing, never truncate.
     let file = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&path)

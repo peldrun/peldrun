@@ -77,7 +77,7 @@ _MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 # 8 s timeout for the upstream fetch; gallery cards render in parallel
 # so we do not need a per-image budget larger than this.
-_UPSTREAM_TIMEOUT = 8.0
+_UPSTREAM_TIMEOUT = 10.0
 
 # User-Agent for upstream image fetches.
 #

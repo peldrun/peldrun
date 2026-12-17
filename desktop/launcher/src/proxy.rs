@@ -50,19 +50,23 @@ impl Proxy {
         let shutdown = Arc::new(AtomicBool::new(false));
         let flag = shutdown.clone();
         thread::spawn(move || {
-            let _ = listener.set_nonblocking(true);
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _peer)) => {
                         let session = session.clone();
                         thread::spawn(move || {
-                            let _ = serve(stream, routes, session);
+                            if let Err(e) = serve(stream, routes, session) {
+                                eprintln!("[PROXY ERROR] {}", e);
+                            }
                         });
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(50));
                     }
-                    Err(_) => thread::sleep(Duration::from_millis(200)),
+                    Err(e) => {
+                        eprintln!("[PROXY ACCEPT ERROR] {}", e);
+                        thread::sleep(Duration::from_millis(200));
+                    }
                 }
             }
         });
@@ -279,18 +283,38 @@ fn parse_request(head: Head, public_port: u16) -> Result<Request, (u16, &'static
     })
 }
 
-fn copy_exact<R: Read, W: Write>(reader: &mut R, writer: &mut W, mut left: u64) -> io::Result<()> {
+fn copy_exact<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    mut left: u64,
+) -> io::Result<()> {
+    let expected = left;
+    let mut transferred = 0u64;
     let mut buf = [0u8; COPY_BUF];
+
     while left > 0 {
         let want = std::cmp::min(left as usize, COPY_BUF);
         let got = reader.read(&mut buf[..want])?;
+
         if got == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "body ended early"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "Incomplete response body: expected={} transferred={} missing={}",
+                    expected,
+                    transferred,
+                    left
+                ),
+            ));
         }
+
         writer.write_all(&buf[..got])?;
         writer.flush()?;
+
+        transferred += got as u64;
         left -= got as u64;
     }
+
     Ok(())
 }
 
@@ -616,6 +640,12 @@ fn serve(stream: TcpStream, routes: Routes, session: Arc<Session>) -> io::Result
         let head = match read_head(&mut client) {
             Ok(Some(h)) => h,
             Ok(None) => return Ok(()),
+            Err(e)
+                if e.kind() == io::ErrorKind::TimedOut
+                    || e.kind() == io::ErrorKind::WouldBlock =>
+            {
+                return Ok(());
+            }
             Err(e) => {
                 let _ = error_response(&mut writer, 400, "Bad Request");
                 return Err(e);
