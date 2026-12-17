@@ -26,7 +26,8 @@ resources = [
     { src = "icon.ico", target = "icon.ico" },
     { src = "../build/env/python", target = "resources/env/python" },
     { src = "../build/env/node", target = "resources/env/node" },
-    { src = "../build/frontend-standalone", target = "resources/frontend" },
+    { src = "../build/env/browsers", target = "resources/env/browsers" },
+    { src = "../build/frontend", target = "resources/frontend" },
     { src = "../../backend", target = "resources/backend" },
     { src = "../build/env.json", target = "resources/env.json" },
 ]
@@ -44,9 +45,9 @@ icons = [
 # timestamp-url = "http://timestamp.digicert.com"
 
 [nsis]
-# Installer behaviour. Defaults are appropriate: currentUser install mode
-# places files under %LOCALAPPDATA%\PELDRUN, matching paths.rs which writes
-# user data under %APPDATA%\PELDRUN. No elevation is required.
+# Use zlib for fast compression. The default LZMA is very slow on large
+# runtime payloads (Python + Node + frontend + backend).
+compression = "zlib"
 
 [wix]
 
