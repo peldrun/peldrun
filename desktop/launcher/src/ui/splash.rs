@@ -2,6 +2,10 @@
 // Native startup splash for the PELDRUN desktop launcher.
 // The window is rendered directly with Win32 GDI to avoid default control styles.
 
+// On non-Windows platforms main.rs uses splash_unix; the stubs in this
+// module are intentionally unused there, so silence dead-code warnings.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::sync::Arc;
 
 use crate::status::Reporter;
@@ -146,11 +150,16 @@ fn wide(value: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 fn logo_path() -> Vec<u16> {
+    // Same search order as tray::icon_path: next to the exe, then walk up
+    // (dev checkout), then CWD-relative as a last resort. Keeps the splash
+    // logo consistent with the tray icon regardless of the launch method.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("icon.ico");
-            if candidate.is_file() {
-                return wide(&candidate.to_string_lossy());
+            for ancestor in dir.ancestors().take(8) {
+                let candidate = ancestor.join("icon.ico");
+                if candidate.is_file() {
+                    return wide(&candidate.to_string_lossy());
+                }
             }
         }
     }

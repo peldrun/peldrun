@@ -270,24 +270,32 @@ unsafe fn run_tray_thread(
         return;
     }
 
-    // Try to load the custom icon next to the executable; fallback to the
-    // default system icon if it is missing.
+    // Try to load the custom icon; fallback to the default system icon if it
+    // is missing. Log the failure so a broken icon path is visible in
+    // launcher.log instead of silently falling back.
     let icon_path = icon_path();
     let icon = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::LoadImageW(
             std::ptr::null_mut(),
             icon_path.as_ptr(),
             windows_sys::Win32::UI::WindowsAndMessaging::IMAGE_ICON,
-            0, // 0 means use actual width
-            0, // 0 means use actual height
+            0,
+            0,
             windows_sys::Win32::UI::WindowsAndMessaging::LR_LOADFROMFILE,
         )
     };
 
-   // REPLACE
-    // Fallback to default system icon if custom icon is not found
     let final_icon = if icon.is_null() {
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::LoadIconW(std::ptr::null_mut(), windows_sys::Win32::UI::WindowsAndMessaging::IDI_APPLICATION) }
+        crate::logger::warn(&format!(
+            "[tray] LoadImageW failed for icon.ico; using generic system icon ({})",
+            std::io::Error::last_os_error()
+        ));
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::LoadIconW(
+                std::ptr::null_mut(),
+                windows_sys::Win32::UI::WindowsAndMessaging::IDI_APPLICATION,
+            )
+        }
     } else {
         icon
     };
@@ -347,17 +355,26 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Resolve the tray icon path. Prefers `icon.ico` next to the running
-/// executable so the icon is found regardless of the working directory
-/// (double-click launch, shortcut, elevated start, etc.). Falls back to a
-/// CWD-relative path only when the executable path cannot be resolved.
+/// Resolve the tray icon path.
+///
+/// Search order:
+/// 1. `icon.ico` next to the executable (packaged install layout).
+/// 2. Walk up to 8 ancestors of the executable directory (development
+///    checkout: `target/release/exe` → `target/` → `launcher/` → `icon.ico`).
+/// 3. CWD-relative `icon.ico` as a last resort.
+///
+/// This makes the tray independent of the caller's working directory,
+/// so double-click from Explorer finds the icon the same way a PowerShell
+/// launch does.
 #[cfg(windows)]
 fn icon_path() -> Vec<u16> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("icon.ico");
-            if candidate.is_file() {
-                return wide(&candidate.to_string_lossy());
+            for ancestor in dir.ancestors().take(8) {
+                let candidate = ancestor.join("icon.ico");
+                if candidate.is_file() {
+                    return wide(&candidate.to_string_lossy());
+                }
             }
         }
     }

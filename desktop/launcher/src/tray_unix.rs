@@ -12,6 +12,7 @@ use std::time::Instant;
 use crate::status::Reporter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum TrayCommand {
     OpenBrowser,
     Exit,
@@ -30,6 +31,7 @@ impl TrayHandle {
 
 /// Entry point called from main.rs on non-Windows platforms.
 #[cfg(target_os = "linux")]
+#[allow(unreachable_code)]
 fn run_tray_linux(
     reporter: Arc<Reporter>,
     cmd_tx: mpsc::Sender<TrayCommand>,
@@ -60,20 +62,20 @@ fn run_tray_linux(
         .map_err(|e| format!("Cannot create tray icon: {}", e))?;
 
     let cmd_tx_menu = cmd_tx.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if event.id == open_id {
             let _ = cmd_tx_menu.send(TrayCommand::OpenBrowser);
         } else if event.id == exit_id {
             let _ = cmd_tx_menu.send(TrayCommand::Exit);
         }
-    }));
+    })));
 
     let cmd_tx_click = cmd_tx.clone();
-    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+    TrayIconEvent::set_event_handler(Some(Arc::new(move |event: TrayIconEvent| {
         if matches!(event, TrayIconEvent::DoubleClick { .. }) {
             let _ = cmd_tx_click.send(TrayCommand::OpenBrowser);
         }
-    }));
+    })));
 
     let _ = reporter;
     event_loop.run(move |_event, _elwt, control_flow| {

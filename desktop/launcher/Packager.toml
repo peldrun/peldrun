@@ -14,6 +14,7 @@ before-packaging-command = "cargo build --release"
 # Runtime resources copied next to the executable.
 # Layout must match what paths::Layout::discover expects.
 resources = [
+    { src = "icon.ico", target = "icon.ico" },
     { src = "../build/env/python", target = "env/python" },
     { src = "../build/env/node", target = "env/node" },
     { src = "../build/frontend-standalone", target = "frontend-standalone" },
