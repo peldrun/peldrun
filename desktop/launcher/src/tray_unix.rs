@@ -9,9 +9,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
-
 use crate::status::Reporter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,55 +29,17 @@ impl TrayHandle {
 }
 
 /// Entry point called from main.rs on non-Windows platforms.
-pub fn start_tray(
-    reporter: Arc<Reporter>,
-    _started_at: Instant,
-    _backend_port: u16,
-    _frontend_port: u16,
-) -> Result<TrayHandle, String> {
-    let (cmd_tx, cmd_rx) = mpsc::channel();
-
-    // On Linux the tao event loop can run on a worker thread. On macOS the
-    // event loop must be on the main thread; main.rs handles that case by
-    // invoking `run_tray_on_main_thread` instead of this function.
-    #[cfg(target_os = "linux")]
-    let thread = thread::Builder::new()
-        .name("peldrun-tray".into())
-        .spawn(move || {
-            if let Err(e) = run_tray(reporter, cmd_tx) {
-                eprintln!("[TRAY] {}", e);
-            }
-        })
-        .map_err(|e| format!("Cannot spawn tray thread: {}", e))?;
-
-    #[cfg(target_os = "macos")]
-    let thread = {
-        // On macOS, main.rs must call run_tray(reporter, cmd_tx) directly on
-        // the main thread. This branch is unreachable when main.rs follows the
-        // contract; kept for API symmetry.
-        let _ = (reporter, cmd_tx);
-        return Err("On macOS, call run_tray_on_main_thread from main.rs".to_string());
-    };
-
-    Ok(TrayHandle {
-        _thread: Some(thread),
-        cmd_rx,
-    })
-}
-
-/// Runs the tray event loop. Blocks the calling thread until the app exits.
-/// On Linux this runs on a worker thread; on macOS it must run on the main
-/// thread (call it from main.rs before the console loop).
-pub fn run_tray(
+#[cfg(target_os = "linux")]
+fn run_tray_linux(
     reporter: Arc<Reporter>,
     cmd_tx: mpsc::Sender<TrayCommand>,
 ) -> Result<(), String> {
     use tao::event_loop::{ControlFlow, EventLoop};
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{TrayIconBuilder, TrayIconEvent};
 
     let event_loop = EventLoop::new();
-    let proxy = event_loop.create_proxy();
 
-    // Build the context menu.
     let menu = Menu::new();
     let open_item = MenuItem::new("Open PELDRUN", true, None);
     let status_item = MenuItem::new("Status...", true, None);
@@ -90,13 +49,9 @@ pub fn run_tray(
         .map_err(|e| format!("Cannot build tray menu: {}", e))?;
 
     let open_id = open_item.id().clone();
-    let status_id = status_item.id().clone();
     let exit_id = exit_item.id().clone();
 
-    // Load the tray icon. Prefer a PNG next to the executable, fall back to
-    // the bundled PNG from desktop/assets/icons if present.
     let icon = load_icon()?;
-
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("PELDRUN - Running")
@@ -104,36 +59,81 @@ pub fn run_tray(
         .build()
         .map_err(|e| format!("Cannot create tray icon: {}", e))?;
 
-    // Forward menu events to the command channel.
     let cmd_tx_menu = cmd_tx.clone();
-    let reporter_status = reporter.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == open_id {
             let _ = cmd_tx_menu.send(TrayCommand::OpenBrowser);
-        } else if event.id == status_id {
-            // Status is shown by the tray thread itself; nothing to forward.
-            let _ = reporter_status.snapshot();
         } else if event.id == exit_id {
             let _ = cmd_tx_menu.send(TrayCommand::Exit);
         }
     }));
 
-    // Forward tray icon clicks (double-click opens the browser).
     let cmd_tx_click = cmd_tx.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        if let TrayIconEvent::DoubleClick { .. } = event {
+        if matches!(event, TrayIconEvent::DoubleClick { .. }) {
             let _ = cmd_tx_click.send(TrayCommand::OpenBrowser);
         }
     }));
 
-    let _ = proxy;
+    let _ = reporter;
     event_loop.run(move |_event, _elwt, control_flow| {
         *control_flow = ControlFlow::Wait;
-    });
-
-    Ok(())
+    })
 }
 
+/// Entry point for the launcher to start the system tray.
+///
+/// On Linux the tray runs on a worker thread with its own tao event loop.
+/// On macOS the tray requires the main thread; that path is deferred to v2
+/// and we emit a warning so users exit via Ctrl+C or Enter in the console.
+pub fn start_tray(
+    reporter: Arc<Reporter>,
+    _started_at: Instant,
+    _backend_port: u16,
+    _frontend_port: u16,
+) -> Result<TrayHandle, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let worker_reporter = reporter.clone();
+        let thread = thread::Builder::new()
+            .name("peldrun-tray".into())
+            .spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_tray_linux(worker_reporter, cmd_tx)
+                }));
+                match outcome {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => eprintln!("[TRAY] {}", e),
+                    Err(_) => eprintln!(
+                        "[TRAY] thread panicked (tray unavailable); \
+                         the launcher will continue without a tray icon"
+                    ),
+                }
+            })
+            .map_err(|e| format!("Cannot spawn tray thread: {}", e))?;
+        return Ok(TrayHandle {
+            _thread: Some(thread),
+            cmd_rx,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = reporter;
+        eprintln!(
+            "[WARN] System tray is not yet available on macOS. \
+             Use Ctrl+C or Enter in the console to stop PELDRUN."
+        );
+        let (_cmd_tx, cmd_rx) = mpsc::channel();
+        Ok(TrayHandle {
+            _thread: None,
+            cmd_rx,
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn load_icon() -> Result<tray_icon::Icon, String> {
     // Try icon.png next to the executable, then in the assets directory.
     let candidates = icon_candidates();
@@ -148,6 +148,7 @@ fn load_icon() -> Result<tray_icon::Icon, String> {
         .map_err(|e| format!("Cannot build fallback icon: {}", e))?)
 }
 
+#[cfg(target_os = "linux")]
 fn icon_candidates() -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -165,14 +166,14 @@ fn icon_candidates() -> Vec<std::path::PathBuf> {
     out
 }
 
+#[cfg(target_os = "linux")]
 fn image_from_png(path: &std::path::Path) -> Result<tray_icon::Icon, String> {
-    // tray-icon accepts RGBA data. Use a minimal PNG decode via the `png`
-    // crate is avoided to keep dependencies slim; instead, rely on the
-    // `image` feature if enabled. For now, read raw RGBA from a .raw file
-    // produced by the packaging step; fall back to transparent on failure.
-    // This function will be upgraded to decode PNG once the `image` crate is
-    // added. For the moment it returns a transparent icon so the tray works.
-    let _ = path;
-    tray_icon::Icon::from_rgba(vec![0, 0, 0, 0], 1, 1)
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("Cannot decode {}: {}", path.display(), e))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    tray_icon::Icon::from_rgba(rgba.into_raw(), w, h)
         .map_err(|e| format!("Cannot build icon: {}", e))
 }

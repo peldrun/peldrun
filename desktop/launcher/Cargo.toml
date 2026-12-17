@@ -14,14 +14,14 @@ getrandom = "0.2"
 serde_json = "1"
 
 # POSIX only: Windows uses a named mutex and needs no file locking crate.
+# tray-icon and tao provide the cross-platform tray and event loop for
+# macOS and Linux. They are excluded from Windows builds so the existing
+# Win32 implementation remains the sole dependency on Windows.
 [target.'cfg(not(windows))'.dependencies]
 fs2 = "0.4"
-
-# Cross-platform system tray and event loop for macOS/Linux.
-# Windows keeps its direct Win32 implementation in tray.rs.
-[target.'cfg(not(windows))'.dependencies]
 tray-icon = "0.27"
 tao = "0.38"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

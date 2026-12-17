@@ -7,6 +7,7 @@
 
 mod activate;
 mod job;
+mod logger;
 mod paths;
 mod ports;
 mod probe;
@@ -16,17 +17,14 @@ mod security;
 mod services;
 mod single_instance;
 mod status;
-#[cfg(windows)]
+#[cfg_attr(windows, path = "tray.rs")]
+#[cfg_attr(not(windows), path = "tray_unix.rs")]
 mod tray;
 #[cfg(not(windows))]
-mod tray_unix;
+mod splash_unix;
 mod ui;
 
-#[cfg(not(windows))]
-use tray_unix as tray;
-#[cfg(windows)]
-use tray;
-
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,6 +47,17 @@ enum FrontendMode {
 
 fn ok(msg: &str) {
     println!("[OK]   {}", msg);
+    crate::logger::info(msg);
+}
+
+fn warn(msg: &str) {
+    println!("[WARN] {}", msg);
+    crate::logger::warn(msg);
+}
+
+fn fail(msg: &str) {
+    eprintln!("[FAIL] {}", msg);
+    crate::logger::error(msg);
 }
 
 struct Supervisor {
@@ -79,10 +88,10 @@ impl Supervisor {
                     name, message
                 ));
             }
-            println!(
-                "[WARN] {} is not contained by the launcher job: {} (PELDRUN_ALLOW_UNCONTAINED=1)",
+            warn(&format!(
+                "{} is not contained by the launcher job: {} (PELDRUN_ALLOW_UNCONTAINED=1)",
                 name, message
-            );
+            ));
         }
         ok(&format!("{} started (pid {})", name, service.child.id()));
         self.services.push(service);
@@ -293,23 +302,23 @@ fn handoff_or_take_over(user_data: &Path) -> single_instance::InstanceGuard {
                 std::process::exit(0);
             }
             activate::Activation::Failed(message) => {
-                eprintln!("[FAIL] Handoff to the running PELDRUN failed: {}", message);
+                fail(&format!("Handoff to the running PELDRUN failed: {}", message));
                 std::process::exit(1);
             }
             activate::Activation::NoInstance => {
                 match single_instance::acquire(user_data) {
                     Ok(Some(guard)) => {
-                        println!("[WARN] The previous PELDRUN instance is gone; taking over as the primary instance.");
+                        warn("The previous PELDRUN instance is gone; taking over as the primary instance.");
                         return guard;
                     }
                     Ok(None) => {}
                     Err(message) => {
-                        eprintln!("[FAIL] {}", message);
+                        fail(&message);
                         std::process::exit(1);
                     }
                 }
                 if Instant::now() >= deadline {
-                    eprintln!("[FAIL] The running PELDRUN instance did not accept the handoff in time. Stop it from its console window, then start again.");
+                    fail("The running PELDRUN instance did not accept the handoff in time. Stop it from its console window, then start again.");
                     std::process::exit(1);
                 }
                 thread::sleep(HANDOFF_POLL);
@@ -380,10 +389,10 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
             });
             std::fs::write(path.trim(), payload.to_string())
                 .map_err(|e| format!("Cannot write test secrets file: {}", e))?;
-            println!(
-                "[WARN] PELDRUN_TEST_SECRETS_FILE is set: session secrets written to {} (test mode only).",
+            warn(&format!(
+                "PELDRUN_TEST_SECRETS_FILE is set: session secrets written to {} (test mode only).",
                 path.trim()
-            );
+            ));
         }
     }
 
@@ -470,7 +479,7 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
             }
             Err(message) => {
                 supervisor.discard(idx);
-                println!("[WARN] frontend attempt {} failed: {}", attempt, message);
+                warn(&format!("frontend attempt {} failed: {}", attempt, message));
                 last_error = message;
             }
         }
@@ -505,7 +514,7 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     } else {
         match open_browser(&session.bootstrap_url()) {
             Ok(()) => ok(&format!("Opened default browser at {}", app_url)),
-            Err(message) => println!("[WARN] {}", message),
+            Err(message) => warn(&message),
         }
     }
 
@@ -534,11 +543,22 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     })
     .map_err(|e| format!("Failed to set Ctrl-C handler: {}", e))?;
 
-    thread::spawn(move || {
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
-        let _ = tx.send(());
-    });
+    // On Windows release builds the launcher runs with no console, so stdin
+    // is invalid and read_line would return Ok(0) immediately, signalling a
+    // shutdown. Only install the reader when a real terminal is attached.
+    if std::io::stdin().is_terminal() {
+        thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            let _ = tx.send(());
+        });
+    } else {
+        // `tx` is intentionally dropped here. The shutdown channel remains
+        // open via the `tx_ctrlc` clone held by the Ctrl-C handler, so
+        // `rx.recv_timeout` continues to block until either Ctrl-C fires or
+        // the tray sends Exit.
+        drop(tx);
+    }
 
     loop {
         // Check for tray commands (non-blocking)
@@ -547,7 +567,7 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
                 tray::TrayCommand::OpenBrowser => {
                     match open_browser(&format!("http://127.0.0.1:{}", PUBLIC_PORT)) {
                         Ok(()) => ok("Opened browser from tray menu"),
-                        Err(e) => println!("[WARN] {}", e),
+                        Err(e) => warn(&e),
                     }
                 }
                 tray::TrayCommand::Exit => {
@@ -589,6 +609,13 @@ fn main() {
         }
     };
 
+    // Initialize the log file right after we know where user data lives.
+    // Failures here are non-fatal: logging is a diagnostic aid, not a
+    // functional requirement.
+    if let Err(message) = logger::init(&user_data) {
+        eprintln!("[WARN] Launcher log could not be initialized: {}", message);
+    }
+
     let _instance_guard = match single_instance::acquire(&user_data) {
         Ok(Some(guard)) => guard,
         Ok(None) => handoff_or_take_over(&user_data),
@@ -602,7 +629,8 @@ fn main() {
     #[cfg(windows)]
     let splash = ui::splash::start(reporter.clone());
     #[cfg(not(windows))]
-    let splash = crate::splash_unix::start(reporter.clone());    let result = run(reporter.clone(), user_data);
+    let splash = crate::splash_unix::start(reporter.clone());
+    let result = run(reporter.clone(), user_data);
     match &result {
         Ok(()) => reporter.stopped(),
         Err(message) => reporter.error(message),
@@ -614,7 +642,7 @@ fn main() {
             ok("Single-instance handoff channel closed; IPC file removed.");
         }
         Err(message) => {
-            eprintln!("[FAIL] {}", message);
+            fail(&message);
             std::process::exit(1);
         }
     }

@@ -158,18 +158,27 @@ impl Reporter {
     pub fn stage(&self, s: Stage) {
         self.update(Status { phase: Phase::Starting, stage: Some(s), detail: None });
         println!("[STAGE {}/{}] {}", s.index() + 1, STAGE_COUNT, s.label());
+        crate::logger::info(&format!(
+            "stage {}/{}: {}",
+            s.index() + 1,
+            STAGE_COUNT,
+            s.label()
+        ));
     }
 
     pub fn running(&self) {
         self.update(Status { phase: Phase::Running, stage: None, detail: None });
+        crate::logger::info("launcher running");
     }
 
     pub fn error(&self, message: &str) {
         self.update(Status { phase: Phase::Error, stage: None, detail: Some(message.to_string()) });
+        crate::logger::error(message);
     }
 
     pub fn stopped(&self) {
         self.update(Status { phase: Phase::Stopped, stage: None, detail: None });
+        crate::logger::info("launcher stopped");
     }
 
     pub fn snapshot(&self) -> Status {

@@ -43,6 +43,15 @@ pub fn spawn_service(
             Ok(())
         });
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW (0x08000000): stop the child (Python, Node) from
+        // allocating its own console window. Required because the launcher
+        // runs with windows_subsystem = "windows" and has no console to inherit.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
 
     let child = command
         .stdin(Stdio::null())
