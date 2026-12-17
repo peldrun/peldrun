@@ -59,6 +59,29 @@ def create_image_search_executor(
         search_config=search_config,
     )
 
+    # Pre-resolve the operator-level auto_download policy ONCE at
+    # construction. This is a defensive measure: if a later config read
+    # inside the tool fails (e.g. config.toml becomes unavailable), the
+    # pinned mode prevents a silent promotion of "never" to "smart".
+    # Only "always" / "never" are pinned; "smart" defers to the per-call
+    # tool argument as designed.
+    try:
+        _resolved_auto_download_mode = core_tool.resolve_auto_download_mode(
+            search_config
+        )
+    except Exception as _resolve_err:
+        logger.debug(
+            "Failed to pre-resolve auto_download mode at adapter build: %s",
+            _resolve_err,
+        )
+        _resolved_auto_download_mode = "smart"
+
+    _enforced_auto_download_arg: Optional[str] = (
+        _resolved_auto_download_mode
+        if _resolved_auto_download_mode in ("always", "never")
+        else None
+    )
+
     async def _execute_image_search(
         query: Optional[str] = None,
         max_results: Optional[int] = None,
@@ -95,6 +118,29 @@ def create_image_search_executor(
         eff_search_cfg = call_kwargs.pop("search_config", None) or search_config
 
         try:
+            # If a per-call search_config override is supplied AND it
+            # carries an image_search.auto_download setting, re-resolve
+            # the enforced mode so the override wins over the
+            # construction-time snapshot.
+            _effective_enforced_arg: Optional[str] = _enforced_auto_download_arg
+            if (
+                isinstance(eff_search_cfg, dict)
+                and "image_search" in eff_search_cfg
+            ):
+                try:
+                    _call_resolved = core_tool.resolve_auto_download_mode(
+                        eff_search_cfg
+                    )
+                    if _call_resolved in ("always", "never"):
+                        _effective_enforced_arg = _call_resolved
+                    else:
+                        # Per-call override explicitly says "smart";
+                        # honor it by NOT pinning a mode (None defers
+                        # to the per-call tool argument).
+                        _effective_enforced_arg = None
+                except Exception:
+                    pass
+
             res = await core_tool.aexecute(
                 query=clean_q,
                 max_results=max_results,
@@ -104,6 +150,7 @@ def create_image_search_executor(
                 session_id=eff_session_id,
                 chat_id=eff_chat_id,
                 project_id=eff_project_id,
+                enforce_auto_download=_effective_enforced_arg,
                 **call_kwargs,
             )
             return _ensure_tool_result(

@@ -98,13 +98,14 @@ class ImageSearchArgs(BaseModel):
     auto_download: Optional[bool] = Field(
         default=None,
         description=(
-            "Whether to download images into <workspace>/images/. Set to "
-            "TRUE when you plan to reference these images in HTML, "
-            "Markdown, reports, or other files you will create (broken "
-            "file references would result otherwise). Set to FALSE for "
-            "purely informational image searches. Omit to inherit the "
-            "operator's configured default. Ignored when the operator has "
-            "set image_search.auto_download to 'always' or 'never'."
+            "Whether to download images into <workspace>/images/. "
+            "Set auto_download=true ONLY when the user explicitly asks "
+            "for saved/downloadable image files, or when you will embed "
+            "the returned images in a file you are creating (HTML, "
+            "Markdown, report, PDF). Otherwise omit or pass false — "
+            "images are returned as proxied URLs for on-screen viewing "
+            "only. Ignored when the operator's search.image_search."
+            "auto_download setting is 'always' or 'never'."
         ),
     )
 
@@ -123,7 +124,11 @@ class ImageSearchTool(BaseTool):
         "Search the web for images and return direct image URLs. "
         "Automatically fails over across image-capable providers "
         "(DuckDuckGo, SearXNG, Brave, Google CSE). Use this when the user "
-        "asks to find, download, or see pictures of a specific topic."
+        "asks to find, download, or see pictures of a specific topic. "
+        "By default, images are returned as proxied URLs (not downloaded). "
+        "Set auto_download=true ONLY when the user explicitly asks for "
+        "saved/downloadable image files, or when you will embed the "
+        "images in a file you are creating."
     )
     args_schema: type[BaseModel] = ImageSearchArgs
 
@@ -147,6 +152,39 @@ class ImageSearchTool(BaseTool):
     # ------------------------------------------------------------------
     # Authoritative config resolution (mirrors WebSearchTool precedence)
     # ------------------------------------------------------------------
+    def _resolve_config_toml_path(self) -> Optional[Path]:
+        """
+        Resolve the authoritative config/config.toml path using the SAME
+        precedence as omweb.routers.search_rtr so that settings written by
+        the Search Settings UI are always discoverable here.
+
+        Precedence:
+          1. omweb.config.CONFIG_DIR / "config.toml" (only if the file exists).
+          2. Repo-root relative path derived from this file's location
+             (parents[4] = <repo>/config/config.toml).
+          3. cwd-relative fallbacks (dev convenience).
+        """
+        try:
+            from omweb import config as omweb_cfg  # type: ignore[import-not-found]
+
+            config_dir = getattr(omweb_cfg, "CONFIG_DIR", None)
+            if config_dir:
+                candidate = Path(config_dir) / "config.toml"
+                if candidate.is_file():
+                    return candidate
+        except Exception:
+            pass
+
+        candidate_paths = [
+            Path(__file__).resolve().parents[4] / "config" / "config.toml",
+            Path.cwd() / "config" / "config.toml",
+            Path.cwd().parent / "config" / "config.toml",
+        ]
+        for path in candidate_paths:
+            if path.is_file():
+                return path
+        return None
+
     def _load_authoritative_search_config(
         self,
         override_config: Optional[Dict[str, Any]] = None,
@@ -158,9 +196,15 @@ class ImageSearchTool(BaseTool):
         Precedence (highest to lowest):
           1. ``override_config`` (per-call argument).
           2. ``self._explicit_search_config`` (constructor argument).
-          3. ``omweb.config.load_config()`` when available.
-          4. ``config/config.toml`` discovered relative to cwd or repo root.
-          5. Safe in-memory defaults.
+          3. ``config/config.toml`` discovered via the same resolution
+             logic used by omweb.routers.search_rtr (so Search Settings
+             writes are always honored).
+          4. ``omweb.config.load_config()`` only when it returns a dict
+             that actually carries a search payload — empty dicts are
+             rejected so a dead config API cannot silently mask a saved
+             setting.
+          5. Safe in-memory defaults (with an explicit image_search
+             sub-table so auto_download is never left implicit).
         """
         if isinstance(override_config, dict):
             return SearchProviderFactory._unwrap_search_section(override_config)
@@ -170,36 +214,44 @@ class ImageSearchTool(BaseTool):
                 self._explicit_search_config
             )
 
+        # Read config.toml from disk FIRST. This is the same file the
+        # Search Settings UI writes to, so user preferences
+        # (search.image_search.auto_download, defaults, caps) are honored.
+        config_path = self._resolve_config_toml_path()
+        if config_path is not None:
+            try:
+                import tomllib  # Python 3.11+
+
+                with config_path.open("rb") as f:
+                    data = tomllib.load(f)
+                if isinstance(data, dict) and (
+                    "search" in data or "image_search" in data
+                ):
+                    return SearchProviderFactory._unwrap_search_section(data)
+            except Exception as exc:
+                logger.debug(
+                    "Failed reading image search config from %s: %s",
+                    config_path,
+                    exc,
+                )
+
+        # Fall back to the omweb.config API only when it returns a dict
+        # that actually contains a search section. A dead config API that
+        # returns {} must NOT mask a persisted setting.
         try:
             from omweb.config import load_config  # type: ignore[import-not-found]
 
             full_cfg = load_config()
-            if isinstance(full_cfg, dict):
+            if isinstance(full_cfg, dict) and (
+                "search" in full_cfg or "image_search" in full_cfg
+            ):
                 return SearchProviderFactory._unwrap_search_section(full_cfg)
         except Exception:
             pass
 
-        candidate_paths = [
-            Path.cwd() / "config" / "config.toml",
-            Path.cwd().parent / "config" / "config.toml",
-            Path(__file__).resolve().parents[4] / "config" / "config.toml",
-        ]
-        for path in candidate_paths:
-            if path.is_file():
-                try:
-                    import tomllib  # Python 3.11+
-
-                    with path.open("rb") as f:
-                        data = tomllib.load(f)
-                    if isinstance(data, dict):
-                        return SearchProviderFactory._unwrap_search_section(data)
-                except Exception as exc:
-                    logger.debug(
-                        "Failed reading image search config from %s: %s",
-                        path,
-                        exc,
-                    )
-
+        # Safe in-memory defaults. The image_search sub-table is present
+        # explicitly so auto_download cannot silently coerce to "smart"
+        # when no config file is available.
         return {
             "enabled": True,
             "default_max_results": DEFAULT_MAX_RESULTS,
@@ -208,7 +260,52 @@ class ImageSearchTool(BaseTool):
             "total_budget_seconds": 20.0,
             "max_retries": 0,
             "retry_delay": 1.0,
+            "image_search": {
+                "enabled": True,
+                "auto_download": "smart",
+                "default_max_results": DEFAULT_MAX_RESULTS,
+                "max_results_cap": MAX_RESULTS_HARD_CAP,
+                "engine": "",
+                "fallback_engines": [],
+                "lang": "",
+                "country": "",
+                "total_budget_seconds": 20.0,
+                "max_retries": 0,
+                "retry_delay": 1.0,
+            },
         }
+
+    def resolve_auto_download_mode(
+        self,
+        search_config: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """
+        Resolve the operator-level auto_download mode from the effective
+        search configuration.
+
+        Returns one of: "always", "smart", "never".
+
+        This is a public helper so the adapter layer can pre-resolve the
+        policy once at construction time and pass it back as
+        ``enforce_auto_download`` on every call — ensuring a config read
+        failure inside ``_arun`` cannot silently promote "never" to
+        "smart".
+        """
+        cfg = self._load_authoritative_search_config(search_config)
+        img_cfg = (
+            cfg.get("image_search")
+            if isinstance(cfg.get("image_search"), dict)
+            else {}
+        )
+        raw_mode = img_cfg.get("auto_download", "smart")
+        if isinstance(raw_mode, bool):
+            # Legacy boolean values in existing config.toml files.
+            return "always" if raw_mode else "never"
+        if isinstance(raw_mode, str):
+            _norm = raw_mode.strip().lower()
+            if _norm in ("always", "smart", "never"):
+                return _norm
+        return "smart"
 
     # ------------------------------------------------------------------
     # Auto-download helper
@@ -313,6 +410,7 @@ class ImageSearchTool(BaseTool):
         max_results: Optional[int] = None,
         *,
         auto_download: Optional[bool] = None,
+        enforce_auto_download: Optional[str] = None,
         search_config: Optional[Dict[str, Any]] = None,
         override_provider: Optional[str] = None,
         lang: Optional[str] = None,
@@ -388,24 +486,46 @@ class ImageSearchTool(BaseTool):
         #   * auto_download=False OR omitted -> purely informational
         #     search; return proxy URLs for the gallery only.
         # ------------------------------------------------------------------
-        _raw_mode = img_cfg.get("auto_download", "smart")
-        if isinstance(_raw_mode, bool):
-            _resolved_mode = "always" if _raw_mode else "never"
-        elif isinstance(_raw_mode, str) and _raw_mode.strip().lower() in (
-            "always",
-            "smart",
-            "never",
-        ):
-            _resolved_mode = _raw_mode.strip().lower()
+        # The adapter may have pre-resolved the operator policy at
+        # construction time and passed it back as enforce_auto_download.
+        # When it is "always" or "never", it takes absolute precedence
+        # over both the config file and the per-call argument so a config
+        # read failure cannot silently re-enable downloads.
+        if enforce_auto_download in ("always", "never"):
+            _resolved_mode = enforce_auto_download
         else:
-            _resolved_mode = "smart"
+            _raw_mode = img_cfg.get("auto_download", "smart")
+            if isinstance(_raw_mode, bool):
+                _resolved_mode = "always" if _raw_mode else "never"
+            elif isinstance(_raw_mode, str) and _raw_mode.strip().lower() in (
+                "always",
+                "smart",
+                "never",
+            ):
+                _resolved_mode = _raw_mode.strip().lower()
+            else:
+                _resolved_mode = "smart"
 
         if _resolved_mode == "always":
             effective_auto_download = True
         elif _resolved_mode == "never":
             effective_auto_download = False
-        else:  # smart
-            effective_auto_download = bool(auto_download) if auto_download is not None else False
+        else:  # smart — defer to the tool argument
+            if auto_download is None:
+                effective_auto_download = False
+            elif isinstance(auto_download, bool):
+                effective_auto_download = auto_download
+            elif isinstance(auto_download, str):
+                # Defensive: a serialized string like "false" must NOT be
+                # coerced via bool() (bool("false") is True).
+                _norm = auto_download.strip().lower()
+                if _norm in ("true", "1", "yes", "on"):
+                    effective_auto_download = True
+                else:
+                    effective_auto_download = False
+            else:
+                # Unknown type — do not download by default.
+                effective_auto_download = False
 
         if img_cfg.get("enabled") is False:
             return ToolResult(
@@ -505,6 +625,8 @@ class ImageSearchTool(BaseTool):
                     "returned_results_count": 0,
                     "image_urls": [],
                     "images": [],
+                    "auto_download_mode": _resolved_mode,
+                    "effective_auto_download": effective_auto_download,
                 },
             )
 
@@ -764,6 +886,8 @@ class ImageSearchTool(BaseTool):
                 "effective_max_results": response.effective_max_results,
                 "max_results_limit": response.max_results_limit,
                 "returned_results_count": len(image_urls),
+                "auto_download_mode": _resolved_mode,
+                "effective_auto_download": effective_auto_download,
             },
         )
 
