@@ -138,7 +138,12 @@ try {
   console.log(`[security-tests] spawning ${PACKAGED ? "packaged" : "dev"} launcher ...`);
   child = spawn(EXE, [], {
     cwd: ROOT,
-    env: { ...process.env, PELDRUN_NO_BROWSER: "1", PELDRUN_TEST_SECRETS_FILE: secretsFile },
+    env: {
+      ...process.env,
+      PELDRUN_NO_BROWSER: "1",
+      PELDRUN_NO_SPLASH: "1",
+      PELDRUN_TEST_SECRETS_FILE: secretsFile,
+    },
     stdio: ["pipe", "pipe", "pipe"],
   });
   child.stdout.on("data", (d) => {

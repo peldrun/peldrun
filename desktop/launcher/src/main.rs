@@ -29,6 +29,8 @@ mod runtime;
 mod security;
 mod services;
 mod single_instance;
+mod status;
+mod ui;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -314,7 +316,7 @@ fn open_browser(url: &str) -> Result<(), String> {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run(reporter: std::sync::Arc<status::Reporter>) -> Result<(), String> {
     println!("PELDRUN Launcher - milestone 3 (public origin + reverse proxy)");
 
     // Single instance. The OS releases this guard when the process dies, even
@@ -323,12 +325,17 @@ fn run() -> Result<(), String> {
     let user_data = user_data_dir()?;
     let _instance_guard = single_instance::acquire(&user_data)?;
 
+    reporter.stage(status::Stage::CheckingInstallation);
     let layout = paths::Layout::discover(&user_data)?;
+    reporter.set_status_file(layout.state_dir.join("status.json"));
     ok(&format!("Mode: {} (root: {})", layout.mode.label(), layout.root.display()));
     ok(&format!("Resources: {}", layout.resources.display()));
 
+    reporter.stage(status::Stage::VerifyingIntegrity);
     let rt = runtime::resolve(&layout)?;
+    reporter.stage(status::Stage::PreparingPython);
     let python = rt.python.clone();
+    reporter.stage(status::Stage::PreparingNode);
     let node = rt.node.clone();
     ok(&format!("Python runtime: {}", python.display()));
 
@@ -401,11 +408,13 @@ fn run() -> Result<(), String> {
     let port_file = state_dir.join("backend.port");
     let _ = std::fs::remove_file(&port_file);
 
+    reporter.stage(status::Stage::PreparingPlaywright);
     let browsers = layout.browsers_dir.clone();
 
     // Everything spawned from here on is cleaned up automatically on exit.
     let mut supervisor = Supervisor::new()?;
 
+    reporter.stage(status::Stage::StartingBackend);
     println!("Starting backend on an OS-assigned loopback port ...");
     let backend_idx = supervisor.start(
         "backend",
@@ -440,6 +449,7 @@ fn run() -> Result<(), String> {
         FrontendMode::Development => (Duration::from_secs(300), Duration::from_secs(30)),
     };
 
+    reporter.stage(status::Stage::StartingFrontend);
     let mut frontend_idx = 0usize;
     let mut frontend_port = 0u16;
     let mut last_error = String::new();
@@ -496,6 +506,7 @@ fn run() -> Result<(), String> {
 
     // The public path is the real data path, so a failure here is fatal.
     // The launcher has no browser cookie, so it presents the session cookie.
+    reporter.stage(status::Stage::CheckingServices);
     let frontend_log = supervisor.services[frontend_idx].log_path.clone();
     if let Err(message) = proxy::verify_public_routes(public_addr, &session.cookie_header()) {
         return Err(format!("{}. See log: {}", message, frontend_log.display()));
@@ -504,6 +515,7 @@ fn run() -> Result<(), String> {
 
     // The browser gets the one-time bootstrap URL; the console shows only the
     // clean origin so no secret reaches the terminal or a log file.
+    reporter.stage(status::Stage::OpeningBrowser);
     if matches!(std::env::var("PELDRUN_NO_BROWSER").as_deref(), Ok("1")) {
         ok("Browser launch skipped (PELDRUN_NO_BROWSER=1)");
     } else {
@@ -513,6 +525,7 @@ fn run() -> Result<(), String> {
         }
     }
 
+    reporter.running();
     println!();
     println!("PELDRUN is running at {}", app_url);
     println!("Press Enter here to stop all services and exit.");
@@ -554,7 +567,17 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
-    match run() {
+    let reporter = std::sync::Arc::new(status::Reporter::new());
+    let splash = ui::splash::start(reporter.clone());
+    let result = run(reporter.clone());
+    match &result {
+        Ok(()) => reporter.stopped(),
+        Err(message) => reporter.error(message),
+    }
+    // Wait for the splash to close (and any error dialog to be acknowledged)
+    // before exiting, so a failure is always visible to the user.
+    splash.finish();
+    match result {
         Ok(()) => {
             ok("All services stopped. No orphan processes should remain.");
         }
