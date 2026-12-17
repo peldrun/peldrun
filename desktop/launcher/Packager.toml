@@ -7,19 +7,28 @@ product-name = "PELDRUN"
 identifier = "com.peldrun.desktop"
 version = "0.1.0"
 out-dir = "./dist"
+# cargo-packager resolves relative binary paths from `binaries-dir`.
+# The release build produces `target/release/peldrun-launcher.exe` on Windows.
+binaries-dir = "target/release"
+# Main binary that the installer launches.
+binaries = [
+    { path = "peldrun-launcher", main = true },
+]
 
 # Build the launcher in release mode before packaging.
 before-packaging-command = "cargo build --release"
 
 # Runtime resources copied next to the executable.
 # Layout must match what paths::Layout::discover expects.
+# Resources must live under `resources/` so paths::Layout::discover finds
+# them via `exe_dir/resources/backend/omweb/main.py`.
 resources = [
     { src = "icon.ico", target = "icon.ico" },
-    { src = "../build/env/python", target = "env/python" },
-    { src = "../build/env/node", target = "env/node" },
-    { src = "../build/frontend-standalone", target = "frontend-standalone" },
-    { src = "../build/resources", target = "resources" },
-    { src = "../../backend", target = "backend" },
+    { src = "../build/env/python", target = "resources/env/python" },
+    { src = "../build/env/node", target = "resources/env/node" },
+    { src = "../build/frontend-standalone", target = "resources/frontend" },
+    { src = "../../backend", target = "resources/backend" },
+    { src = "../build/env.json", target = "resources/env.json" },
 ]
 
 # Application icons (installer, shortcuts, taskbar).
@@ -35,8 +44,9 @@ icons = [
 # timestamp-url = "http://timestamp.digicert.com"
 
 [nsis]
-# Passive install mode: progress bar without user interaction.
-install-mode = "passive"
+# Installer behaviour. Defaults are appropriate: currentUser install mode
+# places files under %LOCALAPPDATA%\PELDRUN, matching paths.rs which writes
+# user data under %APPDATA%\PELDRUN. No elevation is required.
 
 [wix]
 
