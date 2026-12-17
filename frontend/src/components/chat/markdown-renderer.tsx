@@ -74,18 +74,89 @@ export interface MarkdownRendererProps {
 // ---------------------------------------------------------------------------
 
 /**
+ * RTL strong-character ranges: Arabic, Hebrew, Persian, Urdu, and their
+ * presentation-form extensions.
+ */
+const RTL_STRONG_REGEX =
+  /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+/**
+ * LTR strong-character ranges: Latin letters (basic + extended).
+ */
+const LTR_STRONG_REGEX = /[A-Za-z\u00C0-\u024F]/;
+
+/**
+ * Detects text direction from the first strong directional character,
+ * mirroring the browser's dir="auto" algorithm but returning a literal
+ * "rtl" or "ltr" string.
+ *
+ * Why compute this in JS instead of using dir="auto"?
+ *   The [dir="rtl"] attribute selector matches the literal attribute
+ *   value. With dir="auto" the DOM attribute is the string "auto", not
+ *   "rtl", so [dir="rtl"] never matches. The :dir(rtl) pseudo-class is
+ *   supposed to fill this gap (matching by computed direction), but it
+ *   does not reliably apply on elements whose direction was computed
+ *   from dir="auto" in some browsers. Writing the direction explicitly
+ *   removes the ambiguity for both selectors.
+ */
+function detectDirection(text: string): "rtl" | "ltr" {
+  if (!text) return "ltr";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (RTL_STRONG_REGEX.test(ch)) return "rtl";
+    if (LTR_STRONG_REGEX.test(ch)) return "ltr";
+  }
+  return "ltr";
+}
+
+/**
+ * Escapes single-dollar math spans whose body contains Arabic letters.
+ *
+ * remarkMath with singleDollarTextMath: true (the default) wraps
+ * $<arabic>$ in a KaTeX node. KaTeX then looks up the Arabic glyphs in
+ * its Main-Regular metrics table, which is Latin-only, producing a
+ * flood of "No character metrics" warnings and forcing KaTeX_Main on
+ * the Arabic letters. We want:
+ *   - $$...$$       -> always math (display)
+ *   - $x = 5$       -> math (Latin / digits, safe for KaTeX)
+ *   - $<arabic>$    -> literal text, not math
+ *
+ * Display math spans ($$...$$) are split out first and left untouched.
+ * Then, within each prose segment, any single-dollar span containing an
+ * Arabic letter has its opening and closing dollar escaped.
+ */
+function escapeArabicDollarMath(source: string): string {
+  if (!source) return source;
+
+  const segments = source.split(/(\$\$[\s\S]*?\$\$)/g);
+
+  return segments
+    .map((segment, index) => {
+      if (index % 2 === 1) return segment;
+      return segment.replace(
+        /\$([^$\n]*[\u0600-\u06FF][^$\n]*)\$/g,
+        (_m, body: string) => `\\$${body}\\$`
+      );
+    })
+    .join("");
+}
+
+/**
  * Normalizes LaTeX delimiters emitted by LLMs.
  *
  * remark-math v5+ only recognizes $...$ (inline) and $$...$$ (display).
  * Legacy LaTeX delimiters \(...\) and \[...\] are translated into the
- * dollar-based forms so KaTeX can render them.
+ * dollar-based forms so KaTeX can render them, then Arabic single-dollar
+ * spans are escaped so KaTeX does not consume them.
  */
 function normalizeMathDelimiters(source: string): string {
   if (!source) return source;
 
-  return source
+  const out = source
     .replace(/\\\[([\s\S]*?)\\\]/g, (_match, body: string) => `$$${body}$$`)
     .replace(/\\\(([\s\S]*?)\\\)/g, (_match, body: string) => `$${body}$`);
+
+  return escapeArabicDollarMath(out);
 }
 
 /**
@@ -210,10 +281,28 @@ function MarkdownRendererInner({
     return out;
   }, [content, effectiveEnabled, effectiveFeatures.latex]);
 
+  // Explicit direction for the container. Written as a literal
+  // attribute value so [dir="rtl"] (in globals.css) matches
+  // deterministically, and descendants inherit both the direction and
+  // the font-family defined on [dir="rtl"].
+  const containerDir = useMemo(
+    () => detectDirection(processed),
+    [processed]
+  );
+
   const remarkPlugins = useMemo(() => {
     const plugins: any[] = [remarkGfm];
     if (effectiveEnabled && effectiveFeatures.latex) {
-      plugins.push(remarkMath);
+      plugins.push([
+        remarkMath,
+        {
+          // Only $$...$$ is recognized as display math at the parser
+          // level. Single-dollar spans are decided by
+          // escapeArabicDollarMath: Latin / digit math is preserved,
+          // Arabic spans are escaped to literal text.
+          singleDollarTextMath: false,
+        },
+      ]);
     }
     return plugins;
   }, [effectiveEnabled, effectiveFeatures.latex]);
@@ -244,7 +333,8 @@ function MarkdownRendererInner({
 
   return (
     <div
-      className={`prose prose-sm dark:prose-invert max-w-none break-words leading-relaxed text-black ${className}`}
+      dir={containerDir}
+      className={`prose prose-sm dark:prose-invert max-w-none break-words leading-relaxed text-black  ${className}`}
     >
       <CardRuntimeContext.Provider value={cardRuntime}>
       <ReactMarkdown

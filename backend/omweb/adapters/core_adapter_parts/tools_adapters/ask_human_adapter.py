@@ -19,12 +19,15 @@ Factory signature:
   ``create_ask_human_executor(workspace_dir=None,
   human_input_callback=None, **kwargs)``
   returns an async callable ``(question, **kwargs) -> ToolResult``.
+
+Supports both single-prompt calls (backward compatible) and structured
+multi-question calls via the ``questions`` keyword argument.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from peldrun.tools.contract import ToolResult
 
@@ -32,6 +35,34 @@ from ._contract import AdapterSpec
 from ._helpers import WorkspacePathType, _ensure_tool_result, _resolve_workspace_path
 
 logger = logging.getLogger("omweb.adapters.tools_adapters.ask_human")
+
+
+def _synthesize_prompt_from_questions(questions: List[Any]) -> str:
+    """Build a human-readable prompt summary for legacy callbacks."""
+    lines: List[str] = []
+    for idx, item in enumerate(questions, 1):
+        if isinstance(item, dict):
+            data = item
+        elif hasattr(item, "model_dump"):
+            data = item.model_dump()
+        elif hasattr(item, "dict"):
+            data = item.dict()
+        else:
+            data = {"prompt": str(item)}
+
+        qtext = str(
+            data.get("prompt")
+            or data.get("question")
+            or data.get("text")
+            or ""
+        ).strip()
+        lines.append(f"{idx}. {qtext}")
+        opts = data.get("options") or []
+        if isinstance(opts, str):
+            opts = [opts]
+        for opt in opts:
+            lines.append(f"- {opt}")
+    return "\n".join(lines).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +94,8 @@ def create_ask_human_executor(
     per-call, not per-factory).
 
     The returned callable accepts ``question`` (or aliases ``prompt`` /
-    ``query``) and returns a canonical ``ToolResult``.
+    ``query``) and optional ``questions`` list, and returns a canonical
+    ``ToolResult``.
     """
     ws_path = _resolve_workspace_path(workspace_dir)
     settings_snapshot: Dict[str, Any] = dict(settings or {})
@@ -72,6 +104,8 @@ def create_ask_human_executor(
         question: str = "",
         **call_kwargs: Any,
     ) -> ToolResult:
+        questions = call_kwargs.pop("questions", None)
+
         # Accept ``prompt`` and ``query`` as aliases for ``question``.
         prompt_q = (
             question
@@ -79,7 +113,10 @@ def create_ask_human_executor(
             or call_kwargs.pop("query", None)
             or ""
         ).strip()
-        if not prompt_q:
+
+        has_questions = isinstance(questions, list) and len(questions) > 0
+
+        if not prompt_q and not has_questions:
             return ToolResult(
                 output="Ask Human Error: Question cannot be empty.",
                 exit_code=1,
@@ -90,7 +127,15 @@ def create_ask_human_executor(
         # Path 1: caller-supplied callback (interactive sessions).
         if callable(human_input_callback):
             try:
-                ans = await human_input_callback(prompt_q, **call_kwargs)
+                cb_kwargs = dict(call_kwargs)
+                if questions is not None:
+                    cb_kwargs["questions"] = questions
+
+                effective_prompt = prompt_q
+                if not effective_prompt and has_questions:
+                    effective_prompt = _synthesize_prompt_from_questions(questions)
+
+                ans = await human_input_callback(effective_prompt, **cb_kwargs)
                 return ToolResult(
                     output=str(ans),
                     exit_code=0,
@@ -112,7 +157,11 @@ def create_ask_human_executor(
                 workspace_root=str(ws_path),
                 settings=settings_snapshot,
             )
-            res = await tool.aexecute(question=prompt_q, **call_kwargs)
+            tool_kwargs = dict(call_kwargs)
+            if questions is not None:
+                tool_kwargs["questions"] = questions
+
+            res = await tool.aexecute(prompt=prompt_q, **tool_kwargs)
             return _ensure_tool_result(
                 res, default_error_code="HUMAN_INPUT_ERROR"
             )

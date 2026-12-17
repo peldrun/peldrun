@@ -117,7 +117,7 @@ country = ""
 total_budget_seconds = 20.0
 max_retries = 0
 retry_delay = 1.0
-auto_download = "smart"
+auto_download = "never"
 
 [sandbox]
 use_sandbox = false

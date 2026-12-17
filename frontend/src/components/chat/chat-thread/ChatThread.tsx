@@ -186,11 +186,12 @@ export function ChatThread({
 
   // Detect whether the agent is currently paused waiting for human input.
   const activeStepsList = Object.values(activeGroupedSteps || {}).flat();
-  const { isHumanWaiting, detectedPrompt, detectedOptions } = useHumanToolDetection(
-    activeStepsList,
-    humanQuery,
-    status
-  );
+  const {
+    isHumanWaiting,
+    detectedPrompt,
+    detectedOptions,
+    detectedQuestions,
+  } = useHumanToolDetection(activeStepsList, humanQuery, status);
 
   // Determine whether the current final result looks like a raw trace dump.
   const isCurrentRawTrace = Boolean(
@@ -451,6 +452,7 @@ export function ChatThread({
             isHumanWaiting={isHumanWaiting}
             detectedPrompt={detectedPrompt || ""}
             detectedOptions={detectedOptions}
+            detectedQuestions={detectedQuestions}
             humanAnswer={humanAnswer}
             setHumanAnswer={setHumanAnswer}
             onSendHumanAnswer={onSendHumanAnswer}
@@ -534,10 +536,10 @@ export function ChatThread({
           type="button"
           onClick={() => void scrollToBottom()}
           className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center
-          gap-1.5 rounded-full border border-card bg-card px-3 py-1.5 font-mono text-xs text-blck shadow-xl hover:text-foreground"
+          gap-1.5 w-[40px] h-[40px] rounded-full border border-card bg-card px-3 py-.5 font-mono text-xs text-blck shadow-xl hover:text-foreground"
         >
           <ArrowDown size={14} />
-          {status === "running" ? "Jump to live" : "Jump to latest"}
+          {status === "running" ? " " : null}
         </button>
       )}
     </div>

@@ -35,6 +35,21 @@ export interface HumanToolDetectionResult {
 
   /** Quick-pick options supplied by the agent (may be empty). */
   detectedOptions: string[];
+
+  /**
+   * Structured multi-question array supplied via the `questions`
+   * argument of ask_human. Empty when the invocation used the
+   * legacy single-prompt form. Each item may carry its own prompt,
+   * options, input_type, and allow_custom fields — HumanInputCard
+   * consumes this verbatim to render per-question radio groups.
+   */
+  detectedQuestions: Array<{
+    id?: string | number;
+    prompt: string;
+    options?: string[];
+    input_type?: string;
+    allow_custom?: boolean;
+  }>;
 }
 
 /**
@@ -77,6 +92,7 @@ export function useHumanToolDetection(
   let detectedPrompt: string | null = humanQuery;
   let detectedType = "text";
   let detectedOptions: string[] = [];
+  let detectedQuestions: HumanToolDetectionResult["detectedQuestions"] = [];
 
   if (pendingHumanCall && pendingHumanCall.content) {
     try {
@@ -86,13 +102,71 @@ export function useHumanToolDetection(
           : JSON.parse(pendingHumanCall.content);
 
       if (parsedArgs && typeof parsedArgs === "object") {
-        detectedPrompt =
-          humanQuery ||
-          parsedArgs.prompt ||
-          parsedArgs.question ||
-          parsedArgs.query ||
-          parsedArgs.message ||
-          "";
+        // The raw tool_call argument shape for multi-question calls is
+        // `{"questions": [{prompt, options, input_type, allow_custom}, ...]}`
+        // with NO top-level `prompt`. Extraction precedence:
+        //   1. `questions` array (structured, authoritative)
+        //   2. legacy single-prompt aliases
+        // The prompt text is only used when `questions` is absent —
+        // HumanInputCard renders per-question headers from
+        // `detectedQuestions` and ignores `detectedPrompt` in that case.
+        if (Array.isArray(parsedArgs.questions) && parsedArgs.questions.length > 0) {
+          // Imperative collection avoids the `.map().filter()` chain
+          // whose `.filter((q): q is T => ...)` callback is subject to
+          // TS7006 (parameter 'q' implicitly has type 'any') under
+          // strict + noImplicitAny when the map return type does not
+          // propagate cleanly through the built-in filter overload.
+          // An explicit accumulator array with a typed `for...of` loop
+          // is fully deterministic and has no inference ambiguity.
+          type DetectedQuestion =
+            HumanToolDetectionResult["detectedQuestions"][number];
+          const collected: DetectedQuestion[] = [];
+          for (const raw of parsedArgs.questions as any[]) {
+            if (!raw || typeof raw !== "object") continue;
+            const promptText = String(
+              raw.prompt ||
+                raw.question ||
+                raw.query ||
+                raw.text ||
+                ""
+            ).trim();
+            if (!promptText) continue;
+            const options: string[] = Array.isArray(raw.options)
+              ? raw.options.map(String)
+              : [];
+            collected.push({
+              id: raw.id,
+              prompt: promptText,
+              options,
+              input_type: String(raw.input_type || "select").toLowerCase(),
+              allow_custom: raw.allow_custom !== false,
+            });
+          }
+          detectedQuestions = collected;
+
+          // Derive a display prompt from the questions when the tool
+          // invocation omitted `prompt` and no upstream humanQuery
+          // override exists. This is what appears if the card ever
+          // falls back to single-question rendering (e.g., all
+          // questions rejected for missing prompts).
+          if (!detectedPrompt && detectedQuestions.length > 0) {
+            const lines: string[] = [];
+            detectedQuestions.forEach((q, i) => {
+              lines.push(`${i + 1}. ${q.prompt}`);
+              (q.options || []).forEach((opt) => lines.push(`- ${opt}`));
+            });
+            detectedPrompt = lines.join("\n");
+          }
+        } else {
+          detectedPrompt =
+            humanQuery ||
+            parsedArgs.prompt ||
+            parsedArgs.question ||
+            parsedArgs.query ||
+            parsedArgs.message ||
+            "";
+        }
+
         detectedType = (parsedArgs.input_type || "text").toLowerCase();
         if (Array.isArray(parsedArgs.options) && parsedArgs.options.length > 0) {
           detectedOptions = parsedArgs.options.map(String);
@@ -124,6 +198,7 @@ export function useHumanToolDetection(
     detectedPrompt,
     detectedType,
     detectedOptions,
+    detectedQuestions,
   };
 }
 

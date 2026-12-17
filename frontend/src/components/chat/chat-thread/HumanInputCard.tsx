@@ -15,11 +15,14 @@
  *
  * The phase state machine lives inside this component so it naturally
  * resets whenever the card unmounts (i.e. when the agent proceeds).
+ *
+ * Supports both single-prompt mode (backward compatible) and structured
+ * multi-question mode via the optional `detectedQuestions` prop or by
+ * parsing a numbered multi-question `detectedPrompt`.
  */
 
-import React, { useEffect, useState } from "react";
-import { HelpCircle, CheckCircle2, MessageSquare, Check } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import React, { useEffect, useMemo, useState } from "react";
+import { Check } from "lucide-react";
 import AIThinkingLoader from "@/components/AIThinkingLoader";
 import {
   HumanSubmitPhase,
@@ -28,6 +31,14 @@ import {
   FADING_DURATION_MS,
   VERIFY_FALLBACK_MS,
 } from "./types";
+
+export interface HumanQuestionItem {
+  id?: string | number;
+  prompt: string;
+  options?: string[];
+  input_type?: string;
+  allow_custom?: boolean;
+}
 
 export interface HumanInputCardProps {
   /**
@@ -39,10 +50,13 @@ export interface HumanInputCardProps {
   /** Prompt text the agent wants answered. */
   detectedPrompt: string;
 
-  /** Optional quick-pick options supplied by the agent. */
+  /** Optional quick-pick options supplied by the agent (single-question mode). */
   detectedOptions: string[];
 
-  /** Controlled free-text answer value. */
+  /** Optional structured list of questions for multi-question mode. */
+  detectedQuestions?: HumanQuestionItem[];
+
+  /** Controlled free-text answer value (used for single-question mode). */
   humanAnswer: string;
 
   /** Setter for the free-text answer value. */
@@ -56,10 +70,123 @@ export interface HumanInputCardProps {
   onSendHumanAnswer: (customAnswer?: string) => void;
 }
 
+interface ParsedQuestion {
+  id: number;
+  title: string;
+  options: string[];
+  inputType: string;
+  allowCustom: boolean;
+}
+
+/**
+ * Parses either structured `detectedQuestions` or a numbered multi-question
+ * `detectedPrompt` with optional dash-prefixed options.
+ */
+function parseQuestions(
+  detectedPrompt: string,
+  detectedOptions: string[],
+  detectedQuestions?: HumanQuestionItem[]
+): ParsedQuestion[] {
+  if (detectedQuestions && detectedQuestions.length > 0) {
+    return detectedQuestions.map((q, idx) => {
+      const title = (q.prompt || "").trim() || `Question ${idx + 1}`;
+      const options = Array.isArray(q.options)
+        ? q.options.map((o) => String(o).trim()).filter(Boolean)
+        : [];
+      const inputType = (
+        q.input_type || (options.length > 0 ? "select" : "text")
+      ).toLowerCase();
+      return {
+        id: idx + 1,
+        title: `${idx + 1}. ${title}`,
+        options,
+        inputType,
+        allowCustom: q.allow_custom !== false,
+      };
+    });
+  }
+
+  const normalizedPrompt = (detectedPrompt || "").trim();
+  if (!normalizedPrompt) {
+    return [
+      {
+        id: 1,
+        title: "Please provide your input to proceed.",
+        options: detectedOptions || [],
+        inputType: (detectedOptions || []).length > 0 ? "select" : "text",
+        allowCustom: true,
+      },
+    ];
+  }
+
+  const lines = normalizedPrompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const questions: ParsedQuestion[] = [];
+  let currentQuestion: ParsedQuestion | null = null;
+  let questionCounter = 0;
+
+  const questionHeaderRegex = /^(\d+)\s*[\.\)\-:]\s*(.+)$/;
+  const optionLineRegex = /^[-*•—]\s*(.+)$/;
+
+  for (const line of lines) {
+    const headerMatch = line.match(questionHeaderRegex);
+    const optionMatch = line.match(optionLineRegex);
+
+    if (headerMatch) {
+      if (currentQuestion) {
+        questions.push(currentQuestion);
+      }
+      questionCounter += 1;
+      currentQuestion = {
+        id: Number(headerMatch[1]) || questionCounter,
+        title: `${questionCounter}. ${headerMatch[2].trim()}`,
+        options: [],
+        inputType: "text",
+        allowCustom: true,
+      };
+    } else if (optionMatch && currentQuestion) {
+      currentQuestion.options.push(optionMatch[1].trim());
+      currentQuestion.inputType = "select";
+    } else if (currentQuestion) {
+      if (currentQuestion.options.length === 0 && !line.startsWith("-")) {
+        currentQuestion.title = `${currentQuestion.title} ${line}`.trim();
+      } else {
+        currentQuestion.options.push(line);
+        currentQuestion.inputType = "select";
+      }
+    }
+  }
+
+  if (currentQuestion) {
+    questions.push(currentQuestion);
+  }
+
+  const hasStructuredMultiQuestions =
+    questions.length > 1 && questions.some((q) => q.options.length > 0);
+
+  if (hasStructuredMultiQuestions) {
+    return questions;
+  }
+
+  return [
+    {
+      id: 1,
+      title: normalizedPrompt,
+      options: detectedOptions || [],
+      inputType: (detectedOptions || []).length > 0 ? "select" : "text",
+      allowCustom: true,
+    },
+  ];
+}
+
 export function HumanInputCard({
   isHumanWaiting,
   detectedPrompt,
   detectedOptions,
+  detectedQuestions,
   humanAnswer,
   setHumanAnswer,
   onSendHumanAnswer,
@@ -68,7 +195,31 @@ export function HumanInputCard({
    * Visual submission state machine for the human-in-the-loop card.
    * Drives the send -> verify -> success -> fade transition sequence.
    */
-  const [humanSubmitPhase, setHumanSubmitPhase] = useState<HumanSubmitPhase>("idle");
+  const [humanSubmitPhase, setHumanSubmitPhase] =
+    useState<HumanSubmitPhase>("idle");
+
+  /**
+   * Per-question selected option state for multi-question forms.
+   * Indexed by question index.
+   */
+  const [selectedOptions, setSelectedOptions] = useState<
+    Record<number, string>
+  >({});
+
+  /**
+   * Per-question free-text answers for multi-question forms where a
+   * question has no options.
+   */
+  const [questionTextAnswers, setQuestionTextAnswers] = useState<
+    Record<number, string>
+  >({});
+
+  const parsedQuestions = useMemo(
+    () => parseQuestions(detectedPrompt, detectedOptions, detectedQuestions),
+    [detectedPrompt, detectedOptions, detectedQuestions]
+  );
+
+  const isMultiQuestion = parsedQuestions.length > 1;
 
   /**
    * Guarded submission handler. Prevents duplicate submissions while a
@@ -77,15 +228,43 @@ export function HumanInputCard({
    */
   const handleHumanSubmit = (answer?: string) => {
     if (humanSubmitPhase !== "idle") return;
+
+    let finalAnswer = answer;
+
+    if (finalAnswer === undefined) {
+      if (isMultiQuestion) {
+        const lines: string[] = [];
+        parsedQuestions.forEach((q, idx) => {
+          const selected = selectedOptions[idx];
+          const text = (questionTextAnswers[idx] || "").trim();
+          const ans = selected || text;
+          if (ans) {
+            lines.push(`Q${idx + 1}: ${ans}`);
+          }
+        });
+        const customPart = humanAnswer.trim();
+        if (customPart) {
+          lines.push(`Additional: ${customPart}`);
+        }
+        finalAnswer = lines.join("\n");
+      } else {
+        finalAnswer = humanAnswer.trim();
+      }
+    }
+
+    if (!finalAnswer) return;
+
     setHumanSubmitPhase("sending");
-    onSendHumanAnswer(answer);
+    onSendHumanAnswer(finalAnswer);
   };
 
   // sending -> verifying: fly-away animation window
   useEffect(() => {
     if (humanSubmitPhase !== "sending") return;
     const t = setTimeout(() => {
-      setHumanSubmitPhase((prev) => (prev === "sending" ? "verifying" : prev));
+      setHumanSubmitPhase((prev) =>
+        prev === "sending" ? "verifying" : prev
+      );
     }, SENDING_ANIMATION_MS);
     return () => clearTimeout(t);
   }, [humanSubmitPhase]);
@@ -99,7 +278,9 @@ export function HumanInputCard({
       return;
     }
     const t = setTimeout(() => {
-      setHumanSubmitPhase((prev) => (prev === "verifying" ? "success" : prev));
+      setHumanSubmitPhase((prev) =>
+        prev === "verifying" ? "success" : prev
+      );
     }, VERIFY_FALLBACK_MS);
     return () => clearTimeout(t);
   }, [humanSubmitPhase, isHumanWaiting]);
@@ -118,92 +299,203 @@ export function HumanInputCard({
     return () => clearTimeout(t);
   }, [humanSubmitPhase]);
 
+  const canSubmit = useMemo(() => {
+    if (isMultiQuestion) {
+      return parsedQuestions.every((q, idx) => {
+        const hasOption = Boolean(selectedOptions[idx]);
+        const hasText = Boolean((questionTextAnswers[idx] || "").trim());
+        if (q.options.length > 0) {
+          return hasOption || hasText;
+        }
+        return hasText;
+      });
+    }
+    return humanAnswer.trim().length > 0;
+  }, [
+    isMultiQuestion,
+    parsedQuestions,
+    selectedOptions,
+    questionTextAnswers,
+    humanAnswer,
+  ]);
+
   /**
    * Idle / Sending shell:
-   *  - During `idle`, this is the fully interactive card with option
-   *    buttons, text input, and Send button.
-   *  - During `sending`, the same DOM is kept (so the letter-fly animation
-   *    has something to animate) and all interactive controls are disabled
-   *    while the card transitions away.
+   *  - During `idle`, this is the fully interactive card matching the survey layout.
+   *  - During `sending`, the same DOM is kept while animating away.
    */
   if (humanSubmitPhase === "idle" || humanSubmitPhase === "sending") {
     return (
       <div
-        className={`p-4 sm:p-5 rounded-md bg-gigbg border border-custom text-xs space-y-3.5 shadow-md origin-top-right ${
+        dir="rtl"
+        className={`p-5 sm:p-6 rounded-md bg-card/50  border border-zinc-200/80 dark:border-zinc-800 text-black text-xs space-y-4 shadow-sm origin-top-right ${
           humanSubmitPhase === "sending"
             ? "opacity-0 translate-x-[110px] -translate-y-[40px] scale-[0.8] rotate-[7deg] pointer-events-none transition-all duration-[500ms] ease-[cubic-bezier(0.34,1.2,0.64,1)]"
             : ""
         }`}
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-[#274AB3] dark:text-[#305CDE] text-xs">
-            <HelpCircle size={15} className="shrink-0 animate-bounce" />
-            <span>Agent Paused &amp; Waiting for Your Decision:</span>
-          </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-bold inline-flex justify-center items-center">
-            <span className="relative flex h-2 w-2 mr-1">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
-            </span>
-            Action Required
-          </span>
-        </div>
+        {parsedQuestions.map((question, qIdx) => {
+          const isLastQuestion = qIdx === parsedQuestions.length - 1;
 
-        <div className="p-3 rounded-sm bg-custom border border-border text-black text-sm font-medium leading-relaxed whitespace-pre-wrap">
-          {detectedPrompt || "The agent requires your input to proceed."}
-        </div>
+          return (
+            <div key={`${question.id}-${qIdx}`} className="space-y-4">
+              {/* Question Title */}
+              <h3
+                dir="auto"
+                className="text-[15px] sm:text-base font-bold text-zinc-900 dark:text-zinc-100 leading-relaxed text-right"
+              >
+                {question.title}
+              </h3>
 
-        {/* Quick-pick option buttons */}
-        {detectedOptions.length > 0 && (
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-medium text-muted-foreground block">
-              Select an option to proceed:
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {detectedOptions.map((opt) => (
-                <button
-                  key={opt}
-                  type="button"
-                  onClick={() => handleHumanSubmit(opt)}
-                  disabled={humanSubmitPhase !== "idle"}
-                  className="px-3.5 py-1.5 rounded-sm text-xs capitalize bg-primary text-primary-foreground hover:bg-primary/90 transition-all shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  <CheckCircle2 size={13} />
-                  <span>{opt}</span>
-                </button>
-              ))}
+              {/* Radio Options List */}
+              {question.options.length > 0 && (
+                <div className="flex flex-col items-start space-y-3.5">
+                  {question.options.map((option) => {
+                    const isSelected = isMultiQuestion
+                      ? selectedOptions[qIdx] === option
+                      : humanAnswer === option;
+
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        disabled={humanSubmitPhase !== "idle"}
+                        onClick={() => {
+                          if (humanSubmitPhase !== "idle") return;
+                          if (isMultiQuestion) {
+                            setSelectedOptions((prev) => ({
+                              ...prev,
+                              [qIdx]: option,
+                            }));
+                          } else {
+                            setHumanAnswer(option);
+                          }
+                        }}
+                        className="group flex items-center gap-3 py-0.5 px-1 rounded-lg transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {/* Custom Radio Indicator */}
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-all ${
+                            isSelected
+                              ? "bg-zinc-900 dark:bg-zinc-100 border-2 border-zinc-900 dark:border-zinc-100"
+                              : "border-2 border-zinc-300 dark:border-zinc-700 group-hover:border-zinc-500"
+                          }`}
+                        >
+                          {isSelected && (
+                            <span className="w-2 h-2 rounded-full bg-white dark:bg-zinc-900" />
+                          )}
+                        </span>
+
+                        {/* Option Label */}
+                        <span
+                          dir="auto"
+                          className={`text-sm sm:text-[15px] text-right transition-colors ${
+                            isSelected
+                              ? "font-semibold text-zinc-900 dark:text-zinc-100"
+                              : "font-normal text-zinc-700 dark:text-zinc-300 group-hover:text-zinc-900 dark:group-hover:text-zinc-100"
+                          }`}
+                        >
+                          {option}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Per-question text input when a question has no options (multi mode) */}
+              {question.options.length === 0 && isMultiQuestion && (
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-all ${
+                      (questionTextAnswers[qIdx] || "").trim().length > 0
+                        ? "bg-zinc-900 dark:bg-zinc-100 border-2 border-zinc-900 dark:border-zinc-100"
+                        : "border-2 border-zinc-300 dark:border-zinc-700"
+                    }`}
+                  >
+                    {(questionTextAnswers[qIdx] || "").trim().length > 0 && (
+                      <span className="w-2 h-2 rounded-full bg-white dark:bg-zinc-900" />
+                    )}
+                  </span>
+
+                  <input
+                    type="text"
+                    dir="auto"
+                    value={questionTextAnswers[qIdx] || ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setQuestionTextAnswers((prev) => ({
+                        ...prev,
+                        [qIdx]: val,
+                      }));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && canSubmit) {
+                        handleHumanSubmit();
+                      }
+                    }}
+                    placeholder="Type your answer here..."
+                    disabled={humanSubmitPhase !== "idle"}
+                    className="flex-1 bg-transparent border-0 border-b border-zinc-200 dark:border-zinc-800 focus:border-zinc-900 dark:focus:border-zinc-100 rounded-none px-0 py-1.5 text-sm sm:text-[15px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-0 transition-colors disabled:opacity-60"
+                  />
+                </div>
+              )}
+
+              {/* Divider between question blocks matching the screenshot */}
+              {!isLastQuestion && (
+                <div className="pt-4">
+                  <div className="h-px w-full bg-zinc-100 dark:bg-zinc-800" />
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {/* Seamless Custom Text Input for single-question mode */}
+        {!isMultiQuestion && (
+          <div className="pt-2">
+            <div className="h-px w-full bg-zinc-100 dark:bg-zinc-800 mb-4" />
+            <div className="flex items-center gap-3">
+              <span
+                className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-all ${
+                  humanAnswer.trim().length > 0
+                    ? "bg-zinc-900 dark:bg-zinc-100 border-2 border-zinc-900 dark:border-zinc-100"
+                    : "border-2 border-zinc-300 dark:border-zinc-700"
+                }`}
+              >
+                {humanAnswer.trim().length > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-white dark:bg-zinc-900" />
+                )}
+              </span>
+
+              <input
+                type="text"
+                dir="auto"
+                value={humanAnswer}
+                onChange={(e) => setHumanAnswer(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && canSubmit) {
+                    handleHumanSubmit();
+                  }
+                }}
+                placeholder="Type your answer here..."
+                disabled={humanSubmitPhase !== "idle"}
+                className="flex-1 bg-transparent border-0 border-b border-zinc-200 dark:border-zinc-800 focus:border-zinc-900 dark:focus:border-zinc-100 rounded-none px-0 py-1.5 text-sm sm:text-[15px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-0 transition-colors disabled:opacity-60"
+              />
             </div>
           </div>
         )}
 
-        <div className="flex items-center gap-2 pt-1">
-          <div className="relative flex-1">
-            <input
-              type="text"
-              value={humanAnswer}
-              onChange={(e) => setHumanAnswer(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleHumanSubmit()}
-              placeholder={
-                detectedOptions.length > 0
-                  ? "Or type a custom response to the agent..."
-                  : "Type your response to the agent..."
-              }
-              disabled={humanSubmitPhase !== "idle"}
-              className="w-full bg-background border border-border rounded-sm pl-3 pr-8 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary shadow-xs disabled:opacity-60"
-            />
-            <MessageSquare
-              size={13}
-              className="absolute right-2.5 top-2.5 text-muted-foreground/60 pointer-events-none"
-            />
-          </div>
-          <Button
-            variant="primary"
+        {/* Full-width Black Pill Submit Button */}
+        <div className="pt-4">
+          <button
+            type="button"
             onClick={() => handleHumanSubmit()}
-            disabled={!humanAnswer.trim() || humanSubmitPhase !== "idle"}
-            className="text-xs px-4 h-8.5 rounded-sm cursor-pointer font-medium"
+            disabled={!canSubmit || humanSubmitPhase !== "idle"}
+            className="w-full bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-full py-3.5 px-6 text-sm sm:text-[15px] font-bold transition-all active:scale-[0.99] shadow-sm cursor-pointer text-center"
           >
-            Send
-          </Button>
+            Send Answers
+          </button>
         </div>
       </div>
     );
@@ -227,7 +519,9 @@ export function HumanInputCard({
   return (
     <div
       className={`p-3.5 rounded-md bg-emerald-500/5 border border-emerald-500/25 shadow-md flex items-center justify-center gap-2 transition-all duration-500 ease-out ${
-        humanSubmitPhase === "fading" ? "opacity-0 scale-90" : "opacity-100 scale-100"
+        humanSubmitPhase === "fading"
+          ? "opacity-0 scale-90"
+          : "opacity-100 scale-100"
       }`}
     >
       <div className="w-6 h-6 rounded-full bg-emerald-500 flex items-center justify-center shadow-sm">

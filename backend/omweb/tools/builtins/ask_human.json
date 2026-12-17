@@ -1,12 +1,12 @@
 {
   "id": "ask_human",
   "name": "Human in the Loop Inquiry",
-  "display_name": "Human in theLoop Inquiry",
+  "display_name": "Human in the Loop Inquiry",
   "category": "interaction",
   "subcategory": "human-in-the-loop",
-  "tags": ["hitl", "human-in-the-loop", "confirmation", "clarification", "approval", "user-input"],
+  "tags": ["hitl", "human-in-the-loop", "confirmation", "clarification", "approval", "user-input", "multi-question"],
   "capabilities": ["stateful", "blocking", "requires_human", "no_side_effects"],
-  "description": "Pauses agent autonomy and requests input, confirmation (Yes/No), or selection choices from the human operator.",
+  "description": "Pauses agent autonomy and requests input, confirmation (Yes/No), selection choices, or a structured list of multiple questions from the human operator in a single call.",
   "safety_level": "controlled",
   "is_builtin": true,
   "is_enabled": true,
@@ -30,8 +30,8 @@
   "min_app_version": "2.4.0",
   "changelog_url": "https://peldrun.ai/tools/ask_human/changelog",
 
-  "short_description": "Pause the agent and request text input, Yes/No confirmation, or a selection from the human operator.",
-  "store_description": "Built-in human-in-the-loop tool that suspends agent autonomy and presents the operator with a UI prompt. Supports free text input, a Yes/No confirmation, a single-choice select, or multiple-choice selection. Intended for clarifications, destructive-action confirmations, and decisions that must not be made autonomously. The call blocks until the human responds or the configured timeout elapses.",
+  "short_description": "Pause the agent and request text input, Yes/No confirmation, a selection, or multiple questions from the human operator.",
+  "store_description": "Built-in human-in-the-loop tool that suspends agent autonomy and presents the operator with a UI prompt. Supports free text input, a Yes/No confirmation, a single-choice select, multiple-choice selection, or a structured list of multiple questions submitted together. Intended for clarifications, destructive-action confirmations, and decisions that must not be made autonomously. The call blocks until the human responds or the configured timeout elapses.",
   "homepage": "https://peldrun.ai/tools/ask_human",
   "docs_url": "https://docs.peldrun.ai/tools/ask_human",
   "demo_url": null,
@@ -43,7 +43,7 @@
   "i18n": {
     "ar": {
       "display_name": "Human-in-the-Loop Inquiry",
-      "short_description": "Pause the agent and request text input, Yes/No confirmation, or a selection from the human operator."
+      "short_description": "Pause the agent and request text input, Yes/No confirmation, a selection, or multiple questions from the human operator."
     }
   },
 
@@ -116,9 +116,19 @@
     {
       "input": { "prompt": "Describe the desired behavior of the new endpoint.", "input_type": "text" },
       "output_preview": "{ response: 'Should accept a JSON body and return 201.' }"
+    },
+    {
+      "input": {
+        "questions": [
+          { "prompt": "Do you have a specific date?", "options": ["No, approximate date", "Yes, I have a specific date"] },
+          { "prompt": "How long is the trip?", "options": ["1 week", "2 weeks", "3 weeks"] },
+          { "prompt": "Who will join you?", "options": ["Solo", "Spouse", "Family"] }
+        ]
+      },
+      "output_preview": "{ response: 'Q1: No, approximate date\\nQ2: 2 weeks\\nQ3: Family' }"
     }
   ],
-  "usage_notes": "Use for destructive-action confirmations, ambiguous requirements, and decisions that must be made by the human. The call blocks until a response is received or the timeout elapses. Do not use this tool for retrying failed operations — for auth or permission failures, follow the tool-specific policy (e.g. source_control requires a single ask_human call). For 'select' and 'multiple_choice', pass 'options' with 2 or more entries.",
+  "usage_notes": "Use for destructive-action confirmations, ambiguous requirements, and decisions that must be made by the human. Supports either a single 'prompt' (backward compatible) or a structured 'questions' list for multi-question forms. The call blocks until a response is received or the timeout elapses. Do not use this tool for retrying failed operations — for auth or permission failures, follow the tool-specific policy (e.g. source_control requires a single ask_human call). For 'select' and 'multiple_choice', pass 'options' with 2 or more entries per question.",
 
   "deprecated": false,
   "deprecation_message": null,
@@ -130,20 +140,54 @@
     "properties": {
       "prompt": {
         "type": "string",
-        "description": "The exact question, prompt, or clarification requested from the human user."
+        "description": "The exact question, prompt, or clarification requested from the human user. Optional if 'questions' is provided."
       },
       "input_type": {
         "type": "string",
         "enum": ["text", "confirm", "select", "multiple_choice"],
         "default": "text",
-        "description": "The UI interaction component to render: 'text' (input field), 'confirm' (Yes/No buttons), 'select' (single button choice)."
+        "description": "The UI interaction component to render for a single prompt: 'text' (input field), 'confirm' (Yes/No buttons), 'select' (single button choice)."
       },
       "options": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "List of button options for the user to click (e.g. ['Yes', 'No'] or custom choices)."
+        "description": "List of button options for a single prompt (e.g. ['Yes', 'No'] or custom choices)."
+      },
+      "questions": {
+        "type": "array",
+        "description": "Structured list of multiple questions submitted together in one call. Each item may define its own prompt, options, and input_type.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Optional unique identifier for the question."
+            },
+            "prompt": {
+              "type": "string",
+              "description": "The question text presented to the human operator."
+            },
+            "options": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Selectable choices for this question."
+            },
+            "input_type": {
+              "type": "string",
+              "enum": ["text", "confirm", "select", "multiple_choice"],
+              "default": "select",
+              "description": "Interaction modality for this question."
+            },
+            "allow_custom": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether the operator may provide a custom text answer."
+            }
+          },
+          "required": ["prompt"]
+        }
       },
       "timeout_seconds": {
         "type": "integer",
@@ -151,8 +195,9 @@
         "description": "Maximum waiting time in seconds for the user to respond."
       }
     },
-    "required": [
-      "prompt"
+    "anyOf": [
+      { "required": ["prompt"] },
+      { "required": ["questions"] }
     ]
   }
 }

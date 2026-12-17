@@ -1179,17 +1179,14 @@ class PeldrunEngine(ExecutionEngine):
             f"needed): just reply with the text. The runtime treats "
             f"a text-only response as the final answer when no tools "
             f"have been used — no terminate call is required.\n"
-            f"2. Human Interaction: To ask the user a question or wait "
-            f"for input, invoke the 'ask_human' tool. Do NOT print the "
-            f"question as plain text.\n"
-            f"3. Task Scope Sovereignty: Satisfy the user's objective "
+            f"2. Task Scope Sovereignty: Satisfy the user's objective "
             f"faithfully. Do not invent a need to create files or "
             f"write code unless commanded.\n"
-            f"4. Iterative Progress: After each successful tool call, "
+            f"3. Iterative Progress: After each successful tool call, "
             f"CONTINUE to the next step. Do NOT call 'terminate' after "
             f"individual tool results. Only call 'terminate' when the "
             f"whole task is done (see rule 1).\n"
-            f"5. Tool Selection: Use the tools best suited to each "
+            f"4. Tool Selection: Use the tools best suited to each "
             f"step. The list of available tools is defined by your "
             f"manifest."
         )
@@ -1966,6 +1963,79 @@ class PeldrunEngine(ExecutionEngine):
                     job_id,
                     _del_prompt_err,
                 )
+
+        # ── Conditional Human-Interaction Directive ─────────────────
+        # Append the ask_human directive ONLY when the tool is actually
+        # exposed to the LLM. At this point ``requested_tools`` has been
+        # finalized from every source (manifest + disabled/extra
+        # overrides + MCP discovery + skill tools), and it is the exact
+        # list handed to ``AgentSpec.tools`` below — so this check
+        # mirrors what the model will actually see.
+        #
+        # Why conditional: the manifest owns the tool list. If the
+        # operator did not enable ``ask_human`` for this agent, mentioning
+        # it in the system prompt burns tokens on every turn AND risks
+        # the model hallucinating a call to a tool it cannot invoke
+        # (tool_not_found at execution time). When unavailable, the
+        # directive is omitted entirely — zero token cost.
+        _human_tool_available = any(
+            _t in requested_tools for _t in ("ask_human", "human_input")
+        )
+        if _human_tool_available:
+            # UI form is NOT a registered tool — it is a fenced ```ui
+            # block (type="form") produced by the Generative UI
+            # directive. It is only available when this run's genui
+            # config has BOTH `enabled` AND the `cards` sub-feature on.
+            # `cards_enabled` is the exact predicate that
+            # build_generative_ui_prompt() uses to decide whether
+            # _CARD_RULES (the section documenting the form) is
+            # injected at all — mirroring it here keeps this directive
+            # truthful: we never name a pathway the model cannot
+            # actually produce in this run.
+            _ui_form_available = False
+            if isinstance(genui_cfg, dict) and genui_cfg.get("enabled"):
+                try:
+                    from peldrun.context.generative_ui import (
+                        cards_enabled as _genui_cards_enabled,
+                    )
+                    _ui_form_available = bool(
+                        _genui_cards_enabled(genui_cfg)
+                    )
+                except Exception:
+                    _ui_form_available = False
+
+            _human_block = (
+                "\n\n[HUMAN INTERACTION]\n"
+                "'ask_human' is available and BLOCKS the current run "
+                "until the user answers — the reply returns in the same "
+                "turn. Use it ONLY for: one critical text input "
+                "(input_type='text'), a destructive-action confirmation "
+                "(input_type='confirm'), or a quick single choice "
+                "(input_type='select'). NEVER print a question as plain "
+                "text — a text-only reply ends the task and the user "
+                "cannot respond. Skip asking when intent is clear or "
+                "the action is reversible."
+            )
+            if _ui_form_available:
+                _human_block += (
+                    " For multiple structured questions (preferences, "
+                    "specs, multi-select), prefer a ```ui form card — "
+                    "it shows all questions at once and submits answers "
+                    "as the user's next message (non-blocking). Reserve "
+                    "multi-question ask_human(questions=[...]) only "
+                    "when the run MUST NOT end before an answer "
+                    "(in-flight action or destructive confirmation)."
+                )
+            else:
+                _human_block += (
+                    " When you need multiple answers, bundle them into "
+                    "ONE call: ask_human(questions=[{\"prompt\":\"...\","
+                    "\"options\":[...]}]) rather than several sequential "
+                    "calls."
+                )
+            _human_block += " Apply the reply and continue."
+
+            system_prompt = system_prompt.rstrip() + _human_block
 
         # 4. Build Canonical RunRequest
         workspace_ctx = WorkspaceContext(
@@ -2778,6 +2848,15 @@ class PeldrunEngine(ExecutionEngine):
                     )
                     tool_call_payload["input_type"] = arguments.get("input_type", "text")
                     tool_call_payload["options"] = arguments.get("options", [])
+                    # Forward the structured `questions` array verbatim.
+                    # The model sends `{"questions": [...]}` with NO
+                    # top-level `prompt`; the code path above therefore
+                    # produces `prompt=""`, and without this hand-off
+                    # the frontend receives a blank ask_human card that
+                    # the user cannot answer.
+                    _arg_questions = arguments.get("questions")
+                    if isinstance(_arg_questions, list) and _arg_questions:
+                        tool_call_payload["questions"] = _arg_questions
                     req_id = arguments.get("request_id")
                     if (
                         not req_id
@@ -2912,6 +2991,15 @@ class PeldrunEngine(ExecutionEngine):
                     "seq": event_seq,
                     "model": model_name,
                 }
+                # Forward the structured multi-question payload verbatim.
+                # Without this, the frontend never sees the per-question
+                # prompt/options/input_type entries and must rely solely
+                # on parsing the synthesized prompt text — which breaks
+                # whenever the agent's questions have per-question
+                # options that cannot be reconstructed from a flat list.
+                _ask_questions = payload.get("questions")
+                if isinstance(_ask_questions, list) and _ask_questions:
+                    tool_call_payload["questions"] = _ask_questions
                 await dispatch_event(
                     job_id,
                     SSEEvent(

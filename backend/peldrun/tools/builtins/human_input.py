@@ -26,6 +26,97 @@ from peldrun.runtime.store import get_run_store
 from peldrun.tools.base import BaseTool, ToolResult
 
 
+def _normalize_questions_payload(
+    questions: Optional[List[Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Normalize a list of question items (dicts, Pydantic models, or strings)
+    into a canonical list of dictionaries suitable for payload transport.
+    """
+    if not questions:
+        return []
+
+    normalized: List[Dict[str, Any]] = []
+    for idx, item in enumerate(questions):
+        if isinstance(item, dict):
+            data = dict(item)
+        elif hasattr(item, "model_dump"):
+            data = item.model_dump()
+        elif hasattr(item, "dict"):
+            data = item.dict()
+        else:
+            data = {"prompt": str(item)}
+
+        prompt_text = str(
+            data.get("prompt")
+            or data.get("question")
+            or data.get("text")
+            or data.get("query")
+            or data.get("message")
+            or ""
+        ).strip()
+
+        options_raw = data.get("options") or []
+        if isinstance(options_raw, str):
+            options_raw = [options_raw]
+        options = [str(o).strip() for o in options_raw if str(o).strip()]
+
+        input_type = str(data.get("input_type") or "text").lower()
+        if input_type in ("confirm", "boolean") and not options:
+            options = ["Yes", "No"]
+
+        normalized.append(
+            {
+                "id": str(data.get("id") or f"q{idx + 1}"),
+                "prompt": prompt_text,
+                "options": options,
+                "input_type": input_type,
+                "allow_custom": bool(data.get("allow_custom", True)),
+            }
+        )
+
+    return normalized
+
+
+class HumanQuestionItem(BaseModel):
+    """Schema for a single question inside a multi-question ask_human call."""
+
+    id: Optional[str] = Field(
+        default=None,
+        description="Optional unique identifier for the question.",
+    )
+    prompt: str = Field(
+        ...,
+        description="The question text presented to the human operator.",
+    )
+    options: List[str] = Field(
+        default_factory=list,
+        description="Selectable choices for this specific question.",
+    )
+    input_type: str = Field(
+        default="select",
+        description="Interaction modality for this question: 'text', 'select', 'multiple_choice', or 'confirm'.",
+    )
+    allow_custom: bool = Field(
+        default=True,
+        description="Whether the operator may provide a custom text answer in addition to options.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reconcile_question_aliases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "prompt" not in data or not data["prompt"]:
+                for alias in ("question", "text", "query", "message"):
+                    if alias in data and data[alias]:
+                        data["prompt"] = str(data[alias])
+                        break
+            itype = str(data.get("input_type", "select")).lower()
+            if itype in ("confirm", "boolean") and not data.get("options"):
+                data["options"] = ["Yes", "No"]
+        return data
+
+
 class HumanInputRegistry:
     """Centralized manager bridging in-memory futures with durable RunStore requests."""
 
@@ -60,12 +151,14 @@ class HumanInputRegistry:
         store = get_run_store()
         stored = store._sync_get_human_request(request_id)
         if stored and stored.status == HumanInputStatus.PENDING:
+            metadata = stored.metadata or {}
             return {
                 "request_id": stored.request_id,
                 "run_id": stored.run_id,
                 "prompt": stored.question,
                 "input_type": stored.input_type,
                 "options": stored.options,
+                "questions": metadata.get("questions", []),
             }
         return None
 
@@ -108,15 +201,23 @@ class HumanInputArgs(BaseModel):
 
     prompt: str = Field(
         ...,
-        description="The question or clarification needed from the human operator."
+        description="The question or clarification needed from the human operator.",
     )
     input_type: str = Field(
         default="text",
-        description="Interaction modality: 'text', 'confirm', 'select', or 'multiple_choice'."
+        description="Interaction modality: 'text', 'confirm', 'select', or 'multiple_choice'.",
     )
     options: List[str] = Field(
         default_factory=list,
-        description="List of choices/buttons for the operator to select from."
+        description="List of choices/buttons for the operator to select from.",
+    )
+    questions: Optional[List[HumanQuestionItem]] = Field(
+        default=None,
+        description=(
+            "Optional list of structured questions for multi-question forms. "
+            "When provided, each item may define its own prompt, options, and input_type. "
+            "Backward-compatible with single-prompt calls."
+        ),
     )
     timeout_seconds: Optional[int] = Field(
         default=None,
@@ -128,7 +229,7 @@ class HumanInputArgs(BaseModel):
     )
     request_id: Optional[str] = Field(
         default=None,
-        description="Optional pre-allocated unique request identifier."
+        description="Optional pre-allocated unique request identifier.",
     )
 
     @model_validator(mode="before")
@@ -140,9 +241,46 @@ class HumanInputArgs(BaseModel):
                     if alias in data and data[alias]:
                         data["prompt"] = str(data[alias])
                         break
+
             itype = str(data.get("input_type", "text")).lower()
             if itype in ("confirm", "boolean") and not data.get("options"):
                 data["options"] = ["Yes", "No"]
+
+            # Normalize questions if provided as list of strings or dicts
+            qs = data.get("questions")
+            if qs is not None and isinstance(qs, list):
+                normalized_raw: List[Dict[str, Any]] = []
+                for idx, item in enumerate(qs):
+                    if isinstance(item, str):
+                        normalized_raw.append(
+                            {"prompt": item, "options": [], "input_type": "text"}
+                        )
+                    elif isinstance(item, dict):
+                        item_copy = dict(item)
+                        if not item_copy.get("prompt"):
+                            for alias in ("question", "text", "query", "message"):
+                                if item_copy.get(alias):
+                                    item_copy["prompt"] = str(item_copy[alias])
+                                    break
+                        if not item_copy.get("prompt"):
+                            item_copy["prompt"] = f"Question {idx + 1}"
+                        normalized_raw.append(item_copy)
+                    else:
+                        normalized_raw.append(
+                            {"prompt": str(item), "options": [], "input_type": "text"}
+                        )
+                data["questions"] = normalized_raw
+
+                # Synthesize a backward-compatible prompt summary if prompt is empty
+                if not data.get("prompt"):
+                    parts: List[str] = []
+                    for idx, q in enumerate(normalized_raw, 1):
+                        qprompt = str(q.get("prompt", "")).strip()
+                        parts.append(f"{idx}. {qprompt}")
+                        opts = q.get("options") or []
+                        for opt in opts:
+                            parts.append(f"- {opt}")
+                    data["prompt"] = "\n".join(parts).strip()
         return data
 
 
@@ -155,7 +293,8 @@ class HumanInputTool(BaseTool):
     name: str = "ask_human"
     description: str = (
         "Pauses agent autonomy and asks the human operator for feedback, confirmation, or clarification. "
-        "Supports text input, confirmation (Yes/No), and selectable choices. The execution waits until user replies."
+        "Supports a single text prompt, confirmation (Yes/No), selectable choices, or a structured list "
+        "of multiple questions submitted together in one call. The execution waits until the user replies."
     )
     args_schema = HumanInputArgs
 
@@ -172,11 +311,11 @@ class HumanInputTool(BaseTool):
         Settings sources:
           * ``default_timeout_seconds`` — fallback timeout when the
             caller does not specify ``timeout_seconds`` (default 600).
-          * ``max_prompt_chars`` — hard cap on the length of ``prompt``;
-            longer prompts are rejected BEFORE registration to prevent
-            an unbounded question from reaching the UI.
-          * ``max_options`` — hard cap on ``len(options)``; used to
-            reject over-long multiple-choice lists early.
+          * ``max_prompt_chars`` — hard cap on the length of ``prompt``
+            or each question prompt; longer prompts are rejected BEFORE
+            registration to prevent an unbounded question from reaching the UI.
+          * ``max_options`` — hard cap on ``len(options)`` per question;
+            used to reject over-long multiple-choice lists early.
           * ``on_timeout`` — behavior when the wait times out:
             ``"error"`` (raise, default) or ``"return_empty"``
             (return a successful empty result with reason="timeout").
@@ -199,9 +338,7 @@ class HumanInputTool(BaseTool):
         self._settings_max_prompt_chars: int = _as_int(
             s.get("max_prompt_chars"), 2000
         )
-        self._settings_max_options: int = _as_int(
-            s.get("max_options"), 10
-        )
+        self._settings_max_options: int = _as_int(s.get("max_options"), 10)
         ot = str(s.get("on_timeout", "error")).strip().lower()
         self._settings_on_timeout: str = (
             ot if ot in ("error", "return_empty") else "error"
@@ -222,40 +359,104 @@ class HumanInputTool(BaseTool):
         prompt: str,
         input_type: str = "text",
         options: Optional[List[str]] = None,
+        questions: Optional[List[Any]] = None,
         timeout_seconds: Optional[int] = None,
         request_id: Optional[str] = None,
         **kwargs: Any,
     ) -> ToolResult:
         """
-        Ask the human operator a question and wait for the response.
+        Ask the human operator one or more questions and wait for the response.
 
         M7.9 enforcement (all checked BEFORE registering the request):
-          * ``max_prompt_chars`` — reject over-long prompts.
-          * ``max_options`` — reject over-long option lists.
+          * ``max_prompt_chars`` — reject over-long prompts or question prompts.
+          * ``max_options`` — reject over-long option lists per question.
         The effective timeout is ``timeout_seconds`` if provided, else
         ``settings.default_timeout_seconds``.
         """
         opts = options or []
+        normalized_questions = _normalize_questions_payload(questions)
+        has_questions = len(normalized_questions) > 0
+
+        # Defensive prompt synthesis.
+        #
+        # The Pydantic validator (HumanInputArgs.reconcile_prompt_aliases)
+        # synthesizes ``prompt`` from ``questions`` when the model omits
+        # it — but that only fires when arguments pass through the
+        # schema validator. The Web adapter path (ask_human_adapter.py)
+        # invokes ``tool.aexecute(prompt="", questions=[...])`` where
+        # ``prompt`` is derived from top-level kwargs that are empty in
+        # a questions-only call, and BaseTool.aexecute is not guaranteed
+        # to re-validate. Without this block, ``payload["prompt"]`` in
+        # the ASK_HUMAN event would be an empty string, the engine
+        # would forward that verbatim to the frontend, and the user
+        # would see a blank card with no question text.
+        #
+        # Synthesizing here guarantees every downstream consumer
+        # (event payload, RunStore metadata, legacy UI renderers that
+        # only read ``prompt``) gets a coherent human-readable text.
+        if not prompt and has_questions:
+            _synth_lines: List[str] = []
+            for _idx, _q in enumerate(normalized_questions, 1):
+                _synth_lines.append(f"{_idx}. {_q['prompt']}")
+                for _opt in _q.get("options") or []:
+                    _synth_lines.append(f"- {_opt}")
+            prompt = "\n".join(_synth_lines).strip()
 
         # 1. Prompt length enforcement.
-        if (
-            self._settings_max_prompt_chars > 0
-            and len(prompt) > self._settings_max_prompt_chars
-        ):
-            return ToolResult(
-                output=(
-                    f"Ask Human Error: prompt length "
-                    f"({len(prompt)} chars) exceeds the configured "
-                    f"limit of {self._settings_max_prompt_chars} chars."
-                ),
-                exit_code=1,
-                is_error=True,
-                metadata={
-                    "error_code": "PROMPT_TOO_LONG",
-                    "prompt_chars": len(prompt),
-                    "limit": self._settings_max_prompt_chars,
-                },
-            )
+        if has_questions:
+            for idx, q in enumerate(normalized_questions):
+                qprompt = q["prompt"]
+                if not qprompt:
+                    return ToolResult(
+                        output=(
+                            f"Ask Human Error: question at index {idx} "
+                            f"has an empty prompt."
+                        ),
+                        exit_code=1,
+                        is_error=True,
+                        metadata={
+                            "error_code": "QUESTION_PROMPT_EMPTY",
+                            "question_index": idx,
+                        },
+                    )
+                if (
+                    self._settings_max_prompt_chars > 0
+                    and len(qprompt) > self._settings_max_prompt_chars
+                ):
+                    return ToolResult(
+                        output=(
+                            f"Ask Human Error: question prompt at index {idx} "
+                            f"({len(qprompt)} chars) exceeds the configured "
+                            f"limit of {self._settings_max_prompt_chars} chars."
+                        ),
+                        exit_code=1,
+                        is_error=True,
+                        metadata={
+                            "error_code": "QUESTION_PROMPT_TOO_LONG",
+                            "question_index": idx,
+                            "prompt_chars": len(qprompt),
+                            "limit": self._settings_max_prompt_chars,
+                        },
+                    )
+        else:
+            if (
+                self._settings_max_prompt_chars > 0
+                and len(prompt) > self._settings_max_prompt_chars
+            ):
+                return ToolResult(
+                    output=(
+                        f"Ask Human Error: prompt length "
+                        f"({len(prompt)} chars) exceeds the configured "
+                        f"limit of {self._settings_max_prompt_chars} chars."
+                    ),
+                    exit_code=1,
+                    is_error=True,
+                    metadata={
+                        "error_code": "PROMPT_TOO_LONG",
+                        "prompt_chars": len(prompt),
+                        "limit": self._settings_max_prompt_chars,
+                    },
+                )
 
         # 2. Options count enforcement.
         if (
@@ -277,17 +478,37 @@ class HumanInputTool(BaseTool):
                 },
             )
 
+        if has_questions and self._settings_max_options > 0:
+            for idx, q in enumerate(normalized_questions):
+                if len(q["options"]) > self._settings_max_options:
+                    return ToolResult(
+                        output=(
+                            f"Ask Human Error: question at index {idx} has "
+                            f"{len(q['options'])} options, exceeding the "
+                            f"configured limit of {self._settings_max_options}."
+                        ),
+                        exit_code=1,
+                        is_error=True,
+                        metadata={
+                            "error_code": "QUESTION_TOO_MANY_OPTIONS",
+                            "question_index": idx,
+                            "options_count": len(q["options"]),
+                            "limit": self._settings_max_options,
+                        },
+                    )
+
         # 3. Resolve the effective timeout (explicit > settings default).
         req_id = request_id or f"req_{uuid.uuid4().hex[:12]}"
         timeout_val = float(
-            timeout_seconds if timeout_seconds is not None
+            timeout_seconds
+            if timeout_seconds is not None
             else self._settings_default_timeout
         )
 
         # Derive parent run identifier
         parent_run_id = str(getattr(self.emitter, "run_id", "default_run"))
 
-        payload = {
+        payload: Dict[str, Any] = {
             "request_id": req_id,
             "run_id": parent_run_id,
             "prompt": prompt,
@@ -296,6 +517,8 @@ class HumanInputTool(BaseTool):
             "options": opts,
             "timeout_seconds": timeout_val,
         }
+        if has_questions:
+            payload["questions"] = normalized_questions
 
         # Build formal durable request specification
         human_req = HumanInputRequest(
@@ -337,42 +560,42 @@ class HumanInputTool(BaseTool):
                     pass
 
         # 3. Asynchronous wait with automatic timeout handling.
-        #    M7.9: ``on_timeout`` decides between raising (default)
-        #    and returning a benign empty result so autonomous runs
-        #    can continue without an exception.
         try:
             response = await asyncio.wait_for(future, timeout=timeout_val)
+            metadata: Dict[str, Any] = {
+                "request_id": req_id,
+                "approved": True,
+                "input_type": input_type,
+                "response": response,
+            }
+            if has_questions:
+                metadata["questions"] = normalized_questions
             return ToolResult(
                 output=response,
                 exit_code=0,
                 is_error=False,
-                metadata={
-                    "request_id": req_id,
-                    "approved": True,
-                    "input_type": input_type,
-                    "response": response,
-                },
+                metadata=metadata,
             )
         except asyncio.TimeoutError:
             HumanInputRegistry.cancel_request(req_id)
 
             if self._settings_on_timeout == "return_empty":
-                # Graceful timeout: caller gets a successful empty result
-                # so its agent loop can proceed with a default decision.
+                metadata: Dict[str, Any] = {
+                    "request_id": req_id,
+                    "input_type": input_type,
+                    "response": "",
+                    "reason": "timeout",
+                    "timeout_seconds": timeout_val,
+                }
+                if has_questions:
+                    metadata["questions"] = normalized_questions
                 return ToolResult(
                     output="",
                     exit_code=0,
                     is_error=False,
-                    metadata={
-                        "request_id": req_id,
-                        "input_type": input_type,
-                        "response": "",
-                        "reason": "timeout",
-                        "timeout_seconds": timeout_val,
-                    },
+                    metadata=metadata,
                 )
 
-            # Default ("error"): raise as before so the run halts.
             raise TimeoutError(
                 f"Human input request '{req_id}' timed out after "
                 f"{timeout_val} seconds."
@@ -383,6 +606,7 @@ class HumanInputTool(BaseTool):
 
 
 __all__ = [
+    "HumanQuestionItem",
     "HumanInputArgs",
     "HumanInputParameters",
     "HumanInputRegistry",

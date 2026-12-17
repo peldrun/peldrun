@@ -149,13 +149,14 @@ span[aria-hidden="true"] > svg {
 }
 
 
-[dir="rtl"] {
-  font-family: var(--font-tajawal), var(--font-sans), system-ui, sans-serif;
+[dir="rtl"],:dir(rtl),[dir="rtl"] .katex,:dir(rtl) .katex .mord.text {
   --font-sans: 'tajawal', sans-serif;
   --font-serif: 'Cairo', serif;
   --font-arabic: 'Cairo', sans-serif;
+    font-family: var(--font-tajawal), var(--font-sans), system-ui, sans-serif;
+
 }
-[dir="rtl"] table{
+[dir="rtl"] table, :dir(rtl) table{
   text-align: right;
 }
 /* peldrun Ultra-Subtle Scrollbar */
