@@ -1,137 +1,313 @@
 # .github/workflows/release.yml
-# Builds native desktop installers with cargo-packager and publishes them
-# to a GitHub Release when a version tag is pushed.
+# Rust launcher release pipeline.
+#
+# Single source of truth: the repository-root VERSION.json (decision D11).
+#   - Pushing tag vX.Y.Z fails fast unless the tag matches VERSION.json.
+#   - workflow_dispatch builds the version currently in VERSION.json; tick
+#     "publish" to upload to a DRAFT release (nothing is public until you
+#     press "Publish release" in the GitHub UI).
+#
+# Pipeline: prepare (version guard + one draft) -> build x5 (env -> code ->
+# frontend -> cargo-packager -> smoke) -> docker -> release (SHA256SUMS).
+#
+# Flavors: this workflow builds the FULL (offline) installers. The lite
+# (online) flavor joins in P3 once the launcher downloader and
+# stage-packaged --flavor exist.
+#
+# Environment archives: prepare-env.mjs hashes the platform into the env id,
+# so each platform publishes its own "env-<id>" prerelease (dedup by id).
+#
+# Signing: intentionally absent until P4 wires the unified secret scheme;
+# artifacts are unsigned and documented as such.
 
-name: Desktop Release
+name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload to a draft GitHub Release (otherwise only keep workflow artifacts)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Pinned packager (crates.io max_stable_version, published 2025-11-27).
+  CARGO_PACKAGER_VERSION: "0.11.8"
+
 jobs:
+  prepare:
+    name: Verify version and create the draft release
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
+      stable: ${{ steps.v.outputs.stable }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Version guard (tag must match VERSION.json; derived files must be stamped)
+        id: v
+        shell: bash
+        env:
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          node desktop/scripts/stamp-version.mjs --check
+          VERSION=$(node -p "require('./VERSION.json').version")
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then PUBLISH=true; else PUBLISH="${INPUT_PUBLISH:-false}"; fi
+          STABLE=true
+          if [[ "$VERSION" == *-* ]]; then STABLE=false; fi
+          {
+            echo "version=$VERSION"
+            echo "tag=v$VERSION"
+            echo "publish=$PUBLISH"
+            echo "stable=$STABLE"
+          } >> "$GITHUB_OUTPUT"
+      - name: Create the draft release (once, so parallel jobs do not race)
+        if: steps.v.outputs.publish == 'true'
+        shell: bash
+        run: |
+          TAG="${{ steps.v.outputs.tag }}"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --draft --title "PELDRUN ${{ steps.v.outputs.version }}" --generate-notes --target "$GITHUB_SHA"
+
   build:
+    name: Build ${{ matrix.key }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            platform: windows
-            formats: "nsis,wix"
-          - os: macos-latest
-            platform: macos
-            formats: "dmg"
-          - os: ubuntu-latest
-            platform: linux
-            formats: "deb,appimage"
-
-    runs-on: ${{ matrix.os }}
-
+          - { os: windows-2025,     key: win32-x64,    formats: "nsis wix" }
+          - { os: macos-15,         key: darwin-arm64, formats: "dmg" }
+          - { os: macos-15-intel,   key: darwin-x64,   formats: "dmg" }
+          - { os: ubuntu-24.04,     key: linux-x64,    formats: "deb appimage" }
+          - { os: ubuntu-24.04-arm, key: linux-arm64,  formats: "deb appimage" }
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
+      STABLE: ${{ needs.prepare.outputs.stable }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      # Where the lite launcher will download its environment archive (P3).
+      PELDRUN_ENV_URL_TEMPLATE: https://github.com/${{ github.repository }}/releases/download/env-{id}/{file}
+      # CI runners have no FUSE; run AppImage tooling extracted.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: 22
+          cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install Linux system dependencies
-        if: matrix.platform == 'linux'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/launcher
+
+      - name: Cache the pinned cargo-packager binary
+        id: packager-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-${{ env.CARGO_PACKAGER_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-packager (pinned)
+        if: steps.packager-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
+
+      - name: Linux build dependencies (tray stack + xvfb for the smoke test)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libgtk-3-dev \
-            libappindicator3-dev \
-            libxdo-dev
+          sudo apt-get install -y libgtk-3-dev libappindicator3-dev libxdo-dev xvfb
 
-      - name: Prepare runtime (Windows)
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: ./desktop/scripts/prepare-runtime.ps1
+      - name: Build the environment layer (pinned Python + locked packages + Node + Chromium)
+        working-directory: desktop
+        run: node scripts/prepare-env.mjs
 
-      - name: Prepare runtime (Unix)
-        if: matrix.platform != 'windows'
-        run: bash desktop/scripts/prepare-runtime.sh
+      - name: Stage the code layer (cleaned backend + blanked config)
+        working-directory: desktop
+        run: node scripts/prepare-code.mjs
 
-      - name: Build launcher (release)
+      - name: Build the frontend (needs internet for next/font/google)
+        working-directory: desktop
+        run: node scripts/prepare-frontend.mjs
+
+      - name: Publish the environment archive (dedup by env id)
+        if: env.PUBLISH == 'true'
+        run: |
+          ID=$(node -p "require('./desktop/build/env.json').id")
+          ENV_TAG="env-$ID"
+          gh release view "$ENV_TAG" >/dev/null 2>&1 || \
+            gh release create "$ENV_TAG" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Runtime $ID (${{ matrix.key }})" \
+              --notes "Environment layer $ID for ${{ matrix.key }}, built by CI. Not an application release." || true
+          gh release upload "$ENV_TAG" desktop/build/env-archive/* --clobber
+
+      - name: Build the launcher (release)
         working-directory: desktop/launcher
         run: cargo build --release
 
-      - name: Package installers
+      - name: Package installers (full flavor)
         working-directory: desktop/launcher
-        shell: bash
         run: |
-          IFS=',' read -ra FORMATS <<< "${{ matrix.formats }}"
-          for fmt in "${FORMATS[@]}"; do
+          FORMATS="${{ matrix.formats }}"
+          # WiX/MSI requires a numeric x.y.z version; prereleases ship NSIS only.
+          if [[ "$RUNNER_OS" == "Windows" && "$STABLE" != "true" ]]; then FORMATS="nsis"; fi
+          for fmt in $FORMATS; do
             cargo packager --release --formats "$fmt"
           done
 
-      - name: Install NSIS plugins (Windows)
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: |
-          $nsisPlugins = "C:\Program Files (x86)\NSIS\Plugins\x86-unicode"
-          Invoke-WebRequest "https://nsis.sourceforge.io/mediawiki/images/1/1e/NSISunzPlugin.zip" `
-            -OutFile "$env:TEMP\nsisunz.zip"
-          Expand-Archive "$env:TEMP\nsisunz.zip" -DestinationPath $nsisPlugins -Force
+      - name: Stage the packaged tree (smoke input)
+        working-directory: desktop
+        run: node scripts/stage-packaged.mjs --release
 
-      - name: Build online installer (Windows)
-        if: matrix.platform == 'windows'
-        shell: pwsh
+      - name: Smoke-test the packaged tree
+        working-directory: desktop
         run: |
-          Copy-Item "desktop/launcher/target/release/peldrun-launcher.exe" "desktop/installer/"
-          $version = "${{ github.ref_name }}" -replace '^v', ''
-          (Get-Content "desktop/installer/online.nsi") `
-            -replace '!define VERSION ".*"', "!define VERSION `"$version`"" `
-            | Set-Content "desktop/installer/online.nsi"
-          makensis "desktop/installer/online.nsi"
-          Copy-Item "desktop/installer/PELDRUN-Setup-Online.exe" "desktop/launcher/dist/"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a node scripts/smoke-packaged.mjs --tree build/packaged
+          else
+            node scripts/smoke-packaged.mjs --tree build/packaged
+          fi
 
-      - name: Create runtime bundle (Windows)
-        if: matrix.platform == 'windows'
-        shell: pwsh
+      - name: Smoke-test the Windows installer (silent install + uninstall)
+        if: runner.os == 'Windows'
+        working-directory: desktop
         run: |
-          $version = "${{ github.ref_name }}" -replace '^v', ''
-          $bundle = "peldrun-runtime-$version.zip"
-          Compress-Archive -Path "desktop/build/*" -DestinationPath "desktop/launcher/dist/$bundle"
-          Write-Host "Created $bundle"
+          EXE=$(ls launcher/dist/*.exe | head -n1)
+          node scripts/smoke-packaged.mjs --installer "$EXE"
 
-      - name: Upload artifacts
+      - name: Keep installers as workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: peldrun-${{ matrix.platform }}
-          path: desktop/launcher/dist/*
+          name: installers-${{ matrix.key }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            desktop/launcher/dist/*.exe
+            desktop/launcher/dist/*.msi
+            desktop/launcher/dist/*.dmg
+            desktop/launcher/dist/*.deb
+            desktop/launcher/dist/*.AppImage
+
+      - name: Keep the environment archive as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: env-${{ matrix.key }}
+          retention-days: 14
+          if-no-files-found: error
+          path: desktop/build/env-archive/*
+
+      - name: Upload installers to the draft release
+        if: env.PUBLISH == 'true'
+        run: |
+          find desktop/launcher/dist -maxdepth 1 -type f \
+            \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) \
+            -print0 | xargs -0 gh release upload "$TAG" --clobber
+
+  docker:
+    name: Publish Docker images
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compute image tags (latest only for stable versions)
+        id: meta
+        shell: bash
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          V="${{ needs.prepare.outputs.version }}"
+          BTAGS="ghcr.io/$OWNER/peldrun-backend:$V"
+          FTAGS="ghcr.io/$OWNER/peldrun-frontend:$V"
+          if [[ "${{ needs.prepare.outputs.stable }}" == "true" ]]; then
+            BTAGS="$BTAGS,ghcr.io/$OWNER/peldrun-backend:latest"
+            FTAGS="$FTAGS,ghcr.io/$OWNER/peldrun-frontend:latest"
+          fi
+          {
+            echo "backend_tags=$BTAGS"
+            echo "frontend_tags=$FTAGS"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/backend.Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.backend_tags }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+      - name: Frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/frontend.Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.frontend_tags }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
 
   release:
-    needs: build
-    runs-on: ubuntu-latest
+    name: Finalize the draft release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Collect all installer artifacts
+        uses: actions/download-artifact@v4
         with:
+          pattern: installers-*
           path: artifacts
-
-      - name: List artifacts
-        run: find artifacts -type f
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/**/*.exe
-            artifacts/**/*.msi
-            artifacts/**/*.dmg
-            artifacts/**/*.deb
-            artifacts/**/*.AppImage
-            artifacts/**/*.zip
-          generate_release_notes: true
+          merge-multiple: true
+      - name: Compute SHA256SUMS
+        shell: bash
+        run: |
+          cd artifacts
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload SHA256SUMS to the draft
+        shell: bash
+        run: gh release upload "$TAG" artifacts/SHA256SUMS --clobber
+      - name: Summary
+        shell: bash
+        run: |
+          echo "Draft release $TAG is complete (installers + SHA256SUMS)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Review it in the GitHub UI, then press Publish release." >> "$GITHUB_STEP_SUMMARY"
