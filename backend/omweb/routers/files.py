@@ -12,6 +12,7 @@ Hardened under Phase M2 & Release Bug Fixes:
 """
 
 import base64
+import logging
 import mimetypes
 import os
 import shutil
@@ -24,6 +25,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 WORKSPACE_DIR = PROJECT_ROOT / "workspace"
@@ -570,6 +572,24 @@ def is_valid_artifact_path(entry: Path, origin: str) -> bool:
     return False
 
 
+def _artifact_rel_path(entry: Path) -> str:
+    """
+    Return the forward-slash relative path used to address an artifact.
+
+    The path is relative to PROJECT_ROOT when the entry lives inside it
+    (source checkout / development layout). In the packaged desktop build,
+    PROJECT_ROOT is the read-only install resources directory while the
+    storage root lives in the per-user data directory, so ``relative_to``
+    would raise ValueError. In that case the path is made relative to
+    STORAGE_DIR instead, which ``find_file_in_storage`` resolves directly.
+    """
+    try:
+        rel = entry.relative_to(PROJECT_ROOT)
+    except ValueError:
+        rel = entry.relative_to(STORAGE_DIR)
+    return str(rel).replace("\\", "/")
+
+
 def _walk_artifacts() -> List[Dict[str, Any]]:
     """
     Walk the storage tree once and return every candidate artifact.
@@ -606,7 +626,7 @@ def _walk_artifacts() -> List[Dict[str, Any]]:
                 if not is_valid_artifact_path(entry, origin):
                     continue
                 try:
-                    rel_root = str(entry.relative_to(PROJECT_ROOT)).replace("\\", "/")
+                    rel_root = _artifact_rel_path(entry)
                     stat = entry.stat()
                     artifacts.append({
                         "name": entry.name,
@@ -618,7 +638,10 @@ def _walk_artifacts() -> List[Dict[str, Any]]:
                         "modified": int(stat.st_mtime),
                         "type": detect_file_type(entry.name),
                     })
-                except Exception:
+                except Exception as exc:
+                    # Never drop entries silently: a systematic failure here
+                    # previously produced an empty gallery with no trace.
+                    logger.warning("Skipping artifact %s: %s", entry, exc)
                     continue
 
     artifacts.sort(key=lambda x: x["modified"], reverse=True)
