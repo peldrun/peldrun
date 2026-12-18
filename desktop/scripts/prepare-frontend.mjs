@@ -44,6 +44,14 @@ function run(args, env = {}) {
 
 if (!fs.existsSync(path.join(FRONT, "node_modules"))) run(["ci", "--no-audit", "--no-fund"]);
 
+// Release staging must be deterministic and match CI (fresh checkout + one
+// build). Turbopack reuses its persistent cache across `next dev` and
+// `next build`, and dev-time artifacts (e.g. .next/server/route-cache entries
+// with "$$" segment names) can leak into the standalone trace. NSIS cannot
+// represent "$" in file paths, so such leakage breaks makensis late with a
+// cryptic "no files found" error. Start from a clean .next every time.
+fs.rmSync(path.join(FRONT, ".next"), { recursive: true, force: true });
+
 console.log("Baking backend URL into the frontend build:", BACKEND_URL);
 run(["run", "build"], {
   PELDRUN_STANDALONE: "1",
@@ -62,5 +70,27 @@ fs.cpSync(standalone, DEST, { recursive: true });
 fs.cpSync(path.join(FRONT, ".next", "static"), path.join(DEST, ".next", "static"), { recursive: true });
 if (fs.existsSync(path.join(FRONT, "public"))) {
   fs.cpSync(path.join(FRONT, "public"), path.join(DEST, "public"), { recursive: true });
+}
+
+// Guard: cargo-packager's NSIS file list does not escape "$", and NSIS treats
+// it as a variable/escape prefix. Any "$" in a staged path would abort
+// makensis with a misleading "no files found" at a generated script line.
+// Fail here instead, naming the exact offending path.
+function findDollarPaths(dir, base = dir) {
+  const hits = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.name.includes("$")) hits.push(path.relative(base, full));
+    if (entry.isDirectory()) hits.push(...findDollarPaths(full, base));
+  }
+  return hits;
+}
+const dollarHits = findDollarPaths(DEST);
+if (dollarHits.length > 0) {
+  throw new Error(
+    `Staged frontend contains "$" in ${dollarHits.length} path(s), which NSIS cannot package:\n` +
+      dollarHits.slice(0, 10).map((p) => `  - ${p}`).join("\n") +
+      "\nRemove the source of these paths (build cache leakage) before packaging."
+  );
 }
 console.log("Frontend staged in", DEST);
