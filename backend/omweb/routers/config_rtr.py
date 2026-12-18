@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, HTTPException
 import httpx
-from omweb.config import BACKEND_DIR, PROJECT_ROOT, STORAGE_ROOT
+from omweb.config import BACKEND_DIR, CONFIG_DIR, PROJECT_ROOT, STORAGE_ROOT
 from pydantic import BaseModel
 import toml
 
@@ -69,9 +69,11 @@ logger = logging.getLogger("omweb.routers.config_rtr")
 
 router = APIRouter()
 
-CONFIG_PATH = (PROJECT_ROOT / "config" / "config.toml").resolve()
-CONFIG_EXAMPLE_PATH = (PROJECT_ROOT / "config" / "config.example.toml").resolve()
-BACKUP_PATH = (PROJECT_ROOT / "config" / "config.toml.bak").resolve()
+# All config file I/O targets the writable CONFIG_DIR (which honors
+# PELDRUN_CONFIG_DIR), never the possibly read-only install directory.
+CONFIG_PATH = (CONFIG_DIR / "config.toml").resolve()
+CONFIG_EXAMPLE_PATH = (CONFIG_DIR / "config.example.toml").resolve()
+BACKUP_PATH = (CONFIG_DIR / "config.toml.bak").resolve()
 METADATA_CACHE = STORAGE_ROOT / "models_metadata.json"
 BUDGET_CACHE = STORAGE_ROOT / "models_budget.json"
 
@@ -3055,7 +3057,9 @@ async def _fetch_available_models_impl(payload: FetchModelsRequest):
 # ============================================================
 # File-Based Persistent Models Vault (No Browser Dependence)
 # ============================================================
-VAULT_DIR = BACKEND_DIR / "data"
+# The vault holds user secrets and provider connections; it must live in
+# writable per-user storage, never beside the code in a read-only install.
+VAULT_DIR = STORAGE_ROOT / "data"
 VAULT_FILE = VAULT_DIR / "models_vault.json"
 
 DEFAULT_VAULT = {
