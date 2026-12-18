@@ -22,13 +22,20 @@ before-packaging-command = "cargo build --release"
 # Layout must match what paths::Layout::discover expects.
 # Resources must live under `resources/` so paths::Layout::discover finds
 # them via `exe_dir/resources/backend/omweb/main.py`.
+#
+# Prerequisites (never package raw repository sources):
+#   node desktop/scripts/prepare-env.mjs       build/env + build/env.json
+#   node desktop/scripts/prepare-code.mjs      build/backend (cleaned, byte-compiled)
+#                                              build/config (secrets blanked)
+#   node desktop/scripts/prepare-frontend.mjs  build/frontend (standalone server)
 resources = [
     { src = "icon.ico", target = "icon.ico" },
     { src = "../build/env/python", target = "resources/env/python" },
     { src = "../build/env/node", target = "resources/env/node" },
     { src = "../build/env/browsers", target = "resources/env/browsers" },
+    { src = "../build/backend", target = "resources/backend" },
+    { src = "../build/config", target = "resources/config" },
     { src = "../build/frontend", target = "resources/frontend" },
-    { src = "../../backend", target = "resources/backend" },
     { src = "../build/env.json", target = "resources/env.json" },
 ]
 
@@ -56,7 +63,14 @@ minimum-system-version = "13.0"
 
 [deb]
 package-name = "peldrun"
+# Runtime libraries for the tao/tray-icon stack (GTK3 + appindicator + xdo).
+# Alternatives cover the Ubuntu 24.04 t64 transition and the ayatana fork;
+# apt resolves whichever package the target distro actually ships.
 depends = [
+    "libgtk-3-0t64 | libgtk-3-0",
+    "libayatana-appindicator3-1 | libappindicator3-1",
+    "libxdo3",
+    "xdg-utils",
     "libx11-6",
     "libx11-xcb1",
     "libxcb1",
