@@ -411,7 +411,7 @@ async function smokeTree(root, opts) {
 
 // --- Windows installer smoke ------------------------------------------------------
 
-function findUninstallEntry() {
+function findUninstallEntries() {
   const ps =
     `$keys = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',` +
     `'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',` +
@@ -419,15 +419,26 @@ function findUninstallEntry() {
     `Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'PELDRUN*' } ` +
     `| Select-Object DisplayName, DisplayVersion, InstallLocation, UninstallString | ConvertTo-Json -Compress`;
   const r = spawnSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" });
-  if (!r.stdout || !r.stdout.trim()) return null;
+  if (!r.stdout || !r.stdout.trim()) return [];
   let j;
   try {
     j = JSON.parse(r.stdout);
   } catch {
-    return null;
+    return [];
   }
-  const arr = Array.isArray(j) ? j : [j];
-  return arr.find((x) => x.DisplayName === "PELDRUN") || arr[0] || null;
+  return Array.isArray(j) ? j : [j];
+}
+
+function cleanDir(value) {
+  return (value || "").replace(/^"+|"+$/g, "").trim();
+}
+
+// True when an uninstall entry belongs to the directory this smoke installed.
+function entryMatchesDir(entry, dir) {
+  const norm = path.resolve(dir).toLowerCase();
+  const loc = cleanDir(entry.InstallLocation);
+  if (loc && path.resolve(loc).toLowerCase() === norm) return true;
+  return (entry.UninstallString || "").toLowerCase().includes(norm);
 }
 
 function uninstallExeOf(uninstallString) {
@@ -446,17 +457,27 @@ async function installerMode(exePath, opts) {
   const r = spawnSync(exePath, ["/S"], { timeout: 600000, stdio: "ignore", windowsHide: true });
   if (r.status !== 0) fail(`installer exited ${r.status}`);
 
-  const entry = findUninstallEntry();
+  // Prefer the entry this install just created: matching version and an
+  // InstallLocation that actually contains the launcher. Dev machines may
+  // carry unrelated stale PELDRUN entries from older installers.
+  const truth = JSON.parse(fs.readFileSync(path.join(ROOT, "VERSION.json"), "utf8")).version;
+  const entries = findUninstallEntries();
+  const entry =
+    entries.find((e) => {
+      const loc = cleanDir(e.InstallLocation);
+      return loc && fs.existsSync(path.join(loc, EXE_NAME)) && e.DisplayVersion === truth;
+    }) ||
+    entries.find((e) => e.DisplayName === "PELDRUN") ||
+    entries[0] ||
+    null;
   if (!entry) fail("PELDRUN entry not found in Add/Remove Programs after install");
   const unExe = uninstallExeOf(entry.UninstallString);
   // NSIS templates may write InstallLocation wrapped in literal quotes; strip
   // them so path.resolve() sees a real absolute path, not a relative '"C:' token.
   const rawDir = entry.InstallLocation || (unExe ? path.dirname(unExe) : null);
-  const installDir = rawDir ? rawDir.replace(/^"+|"+$/g, "").trim() : null;
+  const installDir = rawDir ? cleanDir(rawDir) : null;
   if (!installDir) fail("cannot resolve InstallLocation from the uninstall entry");
   log(`installed at: ${installDir} (DisplayVersion ${entry.DisplayVersion || "?"})`);
-
-  const truth = JSON.parse(fs.readFileSync(path.join(ROOT, "VERSION.json"), "utf8")).version;
   if (entry.DisplayVersion && entry.DisplayVersion !== truth) {
     fail(`installer DisplayVersion ${entry.DisplayVersion} != VERSION.json ${truth}`);
   }
@@ -466,10 +487,24 @@ async function installerMode(exePath, opts) {
   if (!unExe || !fs.existsSync(unExe)) fail(`uninstaller not found: ${unExe}`);
   log(`silent uninstall: ${unExe}`);
   spawnSync(unExe, ["/S"], { timeout: 300000, stdio: "ignore", windowsHide: true });
+  // NSIS uninstallers copy themselves to a temp dir and return immediately;
+  // file removal and registry cleanup complete asynchronously. Poll for BOTH
+  // the executable and OUR uninstall entry to disappear. A stale unrelated
+  // PELDRUN entry on a dev machine must not fail this gate.
   const deadline = Date.now() + 120000;
-  while (Date.now() < deadline && fs.existsSync(path.join(installDir, EXE_NAME))) await sleep(1000);
+  let ourEntry = null;
+  for (;;) {
+    const exeGone = !fs.existsSync(path.join(installDir, EXE_NAME));
+    ourEntry = findUninstallEntries().find((e) => entryMatchesDir(e, installDir)) || null;
+    if ((exeGone && !ourEntry) || Date.now() >= deadline) break;
+    await sleep(1000);
+  }
   if (fs.existsSync(path.join(installDir, EXE_NAME))) fail("uninstall did not remove the launcher executable");
-  if (findUninstallEntry()) fail("PELDRUN entry still present in Add/Remove Programs after uninstall");
+  if (ourEntry) fail(`uninstall left our Add/Remove Programs entry behind: ${JSON.stringify(ourEntry)}`);
+  const leftovers = findUninstallEntries();
+  if (leftovers.length > 0) {
+    log(`warn: ${leftovers.length} unrelated PELDRUN entry/entries remain (not created by this smoke)`);
+  }
   log("PASS: installer smoke (silent install + tree smoke + silent uninstall)");
 }
 
