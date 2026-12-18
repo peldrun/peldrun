@@ -39,7 +39,18 @@ except Exception:  # noqa: BLE001 — bootstrap fallback
 
 CHATS_DIR = STORAGE_ROOT / "chats"
 PROJECTS_DIR = STORAGE_ROOT / "projects"
-CONFIG_DIR = (PROJECT_ROOT / "config").resolve()
+
+# Config lives next to the code in a development checkout, but a packaged
+# install directory may be read-only (Program Files, /Applications, AppImage,
+# deb). The launcher seeds a writable per-user config dir and points
+# PELDRUN_CONFIG_DIR at it; honor that override so no state is ever written
+# beside the code. Mirrors the PELDRUN_STORAGE_ROOT override semantics.
+_config_dir_override = os.environ.get("PELDRUN_CONFIG_DIR", "").strip()
+CONFIG_DIR = (
+    Path(_config_dir_override).resolve()
+    if _config_dir_override
+    else (PROJECT_ROOT / "config").resolve()
+)
 
 STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
 CHATS_DIR.mkdir(parents=True, exist_ok=True)
@@ -88,7 +99,7 @@ def get_storage_root() -> Path:
 
 def get_engine_status() -> Dict[str, Any]:
     """Provide engine storage metrics and native embedded status."""
-    has_cfg = (PROJECT_ROOT / "config" / "config.toml").exists()
+    has_cfg = (CONFIG_DIR / "config.toml").exists()
     is_embedded = (BACKEND_DIR / "peldrun" / "__init__.py").is_file()
 
     return {
@@ -96,6 +107,7 @@ def get_engine_status() -> Dict[str, Any]:
         "is_valid": is_valid_peldrun_dir(peldrun_ROOT),
         "is_embedded": is_embedded,
         "has_config": has_cfg,
+        "config_dir": str(CONFIG_DIR),
         "storage_root": str(STORAGE_ROOT),
         "workspace_exists": STORAGE_ROOT.exists(),
     }
