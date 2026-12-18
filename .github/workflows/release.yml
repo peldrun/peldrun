@@ -174,6 +174,20 @@ jobs:
         if: runner.os == 'Linux'
         run: chmod -R a+rX desktop/build/env
 
+      - name: Pre-seed AppRun with world-executable mode (linuxdeploy requires a+rx)
+        if: runner.os == 'Linux'
+        run: |
+          # cargo-packager caches AppRun with mode 764 (no execute for "others"),
+          # which fails linuxdeploy's permission check. Seed the cache with 755
+          # so the packager reuses it instead of re-downloading at 764.
+          TOOLS="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$TOOLS"
+          ARCH="$(uname -m)"
+          if [ ! -f "$TOOLS/AppRun-$ARCH" ]; then
+            curl -fsSL --retry 3 "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$ARCH" -o "$TOOLS/AppRun-$ARCH"
+          fi
+          chmod 755 "$TOOLS/AppRun-$ARCH"
+
       - name: Package installers (full flavor)
         working-directory: desktop/launcher
         run: |
@@ -195,6 +209,22 @@ jobs:
                 rm -f dist/rw.*.dmg
                 attempt=$((attempt + 1))
                 sleep 5
+              done
+            elif [[ "$RUNNER_OS" == "Linux" && "$fmt" == "appimage" ]]; then
+              # linuxdeploy enforces a+rX on the AppDir. If any cached tool or
+              # payload file still lacks it, fix modes and retry; the tools
+              # cache persists across attempts so the chmod takes effect.
+              attempt=1
+              until cargo packager --release --formats "$fmt"; do
+                if (( attempt >= 3 )); then
+                  echo "appimage packaging failed after 3 attempts"
+                  exit 1
+                fi
+                echo "appimage attempt $attempt failed; fixing permissions and retrying"
+                chmod a+rx "$HOME/.cache/.cargo-packager/AppImage"/AppRun-* 2>/dev/null || true
+                chmod -R a+rX dist/.cargo-packager/appimage/*.AppDir 2>/dev/null || true
+                attempt=$((attempt + 1))
+                sleep 2
               done
             else
               cargo packager --release --formats "$fmt"
