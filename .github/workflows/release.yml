@@ -196,20 +196,29 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" && "$STABLE" != "true" ]]; then FORMATS="nsis"; fi
           for fmt in $FORMATS; do
             if [[ "$RUNNER_OS" == "macOS" ]]; then
-              # Hosted runners occasionally hit "hdiutil detach: DiskArbitration
-              # timeout" inside create-dmg. Retry with stale mounts cleaned up.
-              attempt=1
-              until cargo packager --release --formats "$fmt"; do
-                if (( attempt >= 3 )); then
-                  echo "packaging failed after 3 attempts"
-                  exit 1
-                fi
-                echo "packaging attempt $attempt failed; cleaning stale mounts and retrying"
-                for v in /Volumes/PELDRUN*; do hdiutil detach "$v" -force || true; done
+              # Reduce Spotlight interference with volume unmounts on hosted runners.
+              sudo mdutil -a -i off >/dev/null 2>&1 || true
+              if ! cargo packager --release --formats "$fmt"; then
+                # create-dmg mounts the image and detaches it at the end; on
+                # throttled hosted runners with large images the detach hits
+                # "timeout for DiskArbitration expired" and its internal retry
+                # does not fire for that exit code. The .app is already built,
+                # so package it with hdiutil -srcfolder, which never mounts a
+                # volume and therefore cannot hit the detach timeout.
+                echo "create-dmg failed; falling back to hdiutil -srcfolder"
+                APP="$(ls -d dist/*.app | head -n1)"
+                case "$(uname -m)" in
+                  x86_64) DARCH=x64 ;;
+                  arm64) DARCH=aarch64 ;;
+                  *) DARCH="$(uname -m)" ;;
+                esac
+                STAGE="$(mktemp -d)"
+                cp -R "$APP" "$STAGE/"
+                ln -s /Applications "$STAGE/Applications"
+                hdiutil create -volname "PELDRUN" -srcfolder "$STAGE" -ov -format UDZO "dist/PELDRUN_${VERSION}_${DARCH}.dmg"
+                rm -rf "$STAGE"
                 rm -f dist/rw.*.dmg
-                attempt=$((attempt + 1))
-                sleep 5
-              done
+              fi
             elif [[ "$RUNNER_OS" == "Linux" && "$fmt" == "appimage" ]]; then
               # linuxdeploy enforces a+rX on the AppDir. If any cached tool or
               # payload file still lacks it, fix modes and retry; the tools
