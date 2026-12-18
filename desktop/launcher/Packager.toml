@@ -5,7 +5,7 @@
 name = "peldrun-launcher"
 product-name = "PELDRUN"
 identifier = "com.peldrun.desktop"
-version = "1.0.0"
+version = "0.0.0-rc1"
 out-dir = "./dist"
 # cargo-packager resolves relative binary paths from `binaries-dir`.
 # The release build produces `target/release/peldrun-launcher.exe` on Windows.
