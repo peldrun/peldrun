@@ -225,7 +225,7 @@ export function AutomationForm({
     <form onSubmit={handleSubmit} className="space-y-6">
       {/* Identity */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
+        <h2 className="text-sm font-semibold text-black uppercase tracking-wider">
           Identity
         </h2>
         <div>
@@ -234,7 +234,7 @@ export function AutomationForm({
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full px-3 py-2 bg-background border border-border rounded-md text-sm"
+            className="w-full px-3 py-2 bg-card border border-border rounded-sm text-sm"
             autoFocus
           />
         </div>
@@ -244,14 +244,14 @@ export function AutomationForm({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             rows={2}
-            className="w-full px-3 py-2 bg-background border border-border rounded-md text-sm"
+            className="w-full px-3 py-2 bg-card border border-border rounded-sm text-sm"
           />
         </div>
       </section>
 
       {/* Scope */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
+        <h2 className="text-sm font-semibold text-black uppercase tracking-wider">
           Scope
         </h2>
         <div className="grid grid-cols-2 gap-3">
@@ -259,9 +259,9 @@ export function AutomationForm({
             type="button"
             disabled={mode === "edit"}
             onClick={() => setScopeType("global")}
-            className={`flex items-center gap-2 p-3 border rounded-md text-left transition-colors ${
+            className={`flex items-center gap-2 p-3 border rounded-xs text-left transition-colors text-black ${
               scopeType === "global"
-                ? "border-primary bg-primary/5"
+                ? "border-rb bg-rb/5"
                 : "border-border hover:border-rb/40"
             } ${mode === "edit" ? "opacity-60 cursor-not-allowed" : ""}`}
           >
@@ -277,9 +277,9 @@ export function AutomationForm({
             type="button"
             disabled={mode === "edit"}
             onClick={() => setScopeType("project")}
-            className={`flex items-center gap-2 p-3 border rounded-md text-left transition-colors ${
+            className={`flex items-center gap-2 p-3 border rounded-xs text-left transition-colors text-black ${
               scopeType === "project"
-                ? "border-primary bg-primary/5"
+                ? "border-rb bg-rb/5"
                 : "border-border hover:border-rb/40"
             } ${mode === "edit" ? "opacity-60 cursor-not-allowed" : ""}`}
           >
@@ -289,7 +289,7 @@ export function AutomationForm({
             />
             <div>
               <div className="text-sm font-medium">Project</div>
-              <div className="text-xs text-muted-foreground">
+              <div className="text-xxs text-muted-foreground">
                 Scoped to one project
               </div>
             </div>
@@ -303,7 +303,7 @@ export function AutomationForm({
               value={projectId ?? ""}
               onChange={(e) => setProjectId(e.target.value || null)}
               disabled={mode === "edit"}
-              className="w-full px-3 py-2 bg-background border border-border rounded-md text-sm disabled:opacity-60"
+              className="w-full px-3 py-2 bg-card border border-border rounded-xs text-xs disabled:opacity-60"
             >
               <option value="">— select project —</option>
               {projects.map((p) => (
@@ -318,7 +318,7 @@ export function AutomationForm({
 
       {/* Model */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
+        <h2 className="text-sm font-semibold text-black uppercase tracking-wider">
           Model
         </h2>
         <ModelSelector
@@ -333,7 +333,7 @@ export function AutomationForm({
 
       {/* Triggers */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
+        <h2 className="text-sm font-semibold text-black uppercase tracking-wider">
           Triggers
         </h2>
         <TriggerEditor triggers={triggers} onChange={setTriggers} />
@@ -342,7 +342,7 @@ export function AutomationForm({
       {/* Workflow version (create only) */}
       {mode === "create" && (
         <section className="space-y-3">
-          <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
+          <h2 className="text-sm font-semibold text-black uppercase tracking-wider">
             Workflow
           </h2>
           <div>
@@ -354,9 +354,9 @@ export function AutomationForm({
               min={1}
               value={workflowVersion}
               onChange={(e) => setWorkflowVersion(Number(e.target.value) || 1)}
-              className="w-32 px-3 py-2 bg-background border border-border rounded-md text-sm"
+              className="w-32 px-3 py-2 bg-card border border-border rounded-xs text-sm"
             />
-            <p className="text-xs text-muted-foreground mt-1">
+            <p className="text-xxs text-muted-foreground mt-1">
               You will define the steps on the next screen.
             </p>
           </div>

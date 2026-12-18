@@ -183,12 +183,12 @@ export function ModelSelector({
   // class strings, so the settings-page rendering does not shift.
   const triggerClass = `w-full ${
     compact ? "px-2 py-1.5 text-xs" : "px-2.5 py-1.5 text-sm"
-  } bg-background border border-border rounded-md flex items-center justify-between gap-2 hover:border-rb/40 transition-colors`;
+  } bg-card border border-border rounded-xs flex items-center justify-between gap-2 hover:border-rb/40 transition-colors`;
   const triggerDisabledClass = `${triggerClass} disabled:opacity-60 disabled:cursor-not-allowed`;
   const fallbackInputClass = `w-full ${
     compact ? "px-2 py-1.5 text-xs" : "px-2.5 py-1.5 text-sm"
-  } bg-background border border-border rounded-md`;
-  const skeletonClass = `bg-muted rounded-md animate-pulse ${
+  } bg-card border border-border rounded-xs`;
+  const skeletonClass = `bg-muted rounded-xs animate-pulse ${
     compact ? "h-8" : "h-9"
   }`;
   // Popovers are portalled to `document.body`, so their width is

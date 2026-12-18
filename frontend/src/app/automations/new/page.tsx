@@ -119,7 +119,7 @@ function NewAutomationContent() {
         </p>
       </div>
 
-      <div className="bg-card border border-border rounded-lg p-6">
+      <div className="bg-background border border-card rounded-md p-6 shadow-sm">
         <AutomationForm
           mode="create"
           defaultProjectId={prefillProjectId}

@@ -123,7 +123,7 @@ export function TriggerEditor({ triggers, onChange }: Props) {
       </datalist>
 
       {triggers.length === 0 && (
-        <p className="text-xs text-muted-foreground italic">
+        <p className="text-xxs text-muted-foreground italic">
           No triggers yet. Add at least one.
         </p>
       )}
@@ -365,12 +365,12 @@ export function TriggerEditor({ triggers, onChange }: Props) {
       ))}
 
       <div className="flex items-center gap-1 flex-wrap pt-1">
-        <span className="text-xs text-muted-foreground mr-1">Add:</span>
+        <span className="text-xxs text-muted-foreground mr-1">Add:</span>
         {(Object.keys(TRIGGER_LABELS) as TriggerType[]).map((type) => (
           <Button
             key={type}
             type="button"
-            variant="ghost"
+            variant="outline"
             size="sm"
             onClick={() => add(type)}
           >
