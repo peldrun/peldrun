@@ -320,7 +320,7 @@ pyparsing==3.3.3
     # via
     #   httplib2
     #   matplotlib
-pypdf==6.21.2
+pypdf==7.4.1
     # via -r requirements.txt
 pypdfium2==5.14.0
     # via pdfplumber

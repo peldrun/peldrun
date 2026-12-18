@@ -1410,9 +1410,28 @@ export function ChatContainer({
           ? Boolean(customOverride.is_reasoning_model)
           : Boolean(activeCaps?.isReasoning);
 
-      const effectiveReasoningEffort = isModelReasoning
-        ? customOverride?.reasoning_effort || reasoningEffort || "none"
-        : "none";
+      // [B1 FIX] Do not suppress the user's reasoning selection just
+      // because the local metadata vault is silent. The selector is
+      // driven by GET /api/config/reasoning-capabilities, which consults
+      // the provider adapter's family knowledge (e.g. DeepSeek V3.2 / V4 /
+      // flash) and can report reasoning support even when the vault has
+      // no entry for the model. The previous gate coerced every selection
+      // to "none" whenever vault.isReasoning was falsy, so the control
+      // never reached the backend for those models.
+      //
+      // New rule: force "none" ONLY when the model is KNOWN to be
+      // non-reasoning (an explicit unsupported signal). An unknown /
+      // silent vault passes the stored selection through unchanged; the
+      // backend re-validates capability (adapter family + metadata +
+      // compiler intersection) before anything reaches the wire.
+      const reasoningKnownUnsupported =
+        customOverride?.is_reasoning_model !== undefined
+          ? !customOverride.is_reasoning_model
+          : activeCaps?.reasoningState === "unsupported";
+
+      const effectiveReasoningEffort = reasoningKnownUnsupported
+        ? "none"
+        : customOverride?.reasoning_effort || reasoningEffort || "none";
       const targetChatId =
         activeChatId ||
         `chat_${Date.now().toString(36)}_${Math.random()

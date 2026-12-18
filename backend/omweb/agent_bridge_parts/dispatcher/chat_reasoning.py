@@ -50,7 +50,12 @@ logger = logging.getLogger(__name__)
 
 # Effort values that map to ReasoningMode.EFFORT verbatim. Everything
 # else (except the "off" spellings) becomes ADAPTIVE.
-KNOWN_EFFORTS = ("low", "medium", "high", "minimal", "xhigh")
+# [B3 FIX] "max" is a canonical DeepSeek effort level (Thinking Mode
+# ladder: none / low / high / max). It was missing from this set, so
+# selecting "Max" fell through to the ADAPTIVE branch and the compiler
+# emitted "medium" - a silent downgrade. The value is forwarded verbatim
+# to the provider adapter, which gates it on the model family.
+KNOWN_EFFORTS = ("low", "medium", "high", "minimal", "xhigh", "max")
 
 # Spellings that mean "reasoning disabled" across UI / config / API.
 _OFF_SPELLINGS = ("none", "off", "0")

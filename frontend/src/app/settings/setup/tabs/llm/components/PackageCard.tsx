@@ -80,7 +80,7 @@ export function PackageCard({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
       whileHover={{ y: -2, transition: { duration: 0.15 } }}
-      className="relative p-4 rounded-md border border-card bg-gigbg space-y-3.5 shadow-sm"
+      className="relative p-4 rounded-xs border border-card bg-card space-y-3.5 shadow-sm"
     >
       {/* Accent bar for primary state */}
       {isPrimary && (
@@ -112,7 +112,7 @@ export function PackageCard({
             {pkg.displayName}
           </span>
 
-          <span className="inline-flex items-center gap-1 rounded-sm bg-purple-500/10 text-purple-600 dark:text-purple-300 border border-purple-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider">
+          <span className="inline-flex items-center gap-1 rounded-xs bg-rby/10 text-black   border border-rby px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider">
             <PackageIcon size={9} /> Provider Package
           </span>
 

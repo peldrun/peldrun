@@ -211,10 +211,16 @@ class _ToolCallAgentBridge:
         if per_call_effort is not None:
             eff = str(per_call_effort).lower().strip()
             if eff in ("none", "off", "0"):
+                # Explicit disable: carry effort="none" (enabled at the
+                # contract level) so the compiler emits a real disable
+                # parameter rather than dropping the block (B2).
                 reasoning = ReasoningConfig(
-                    enabled=False, mode=ReasoningMode.NONE,
+                    enabled=True,
+                    mode=ReasoningMode.EFFORT,
+                    effort="none",
                 )
-            elif eff in ("low", "medium", "high", "minimal", "xhigh"):
+            elif eff in ("low", "medium", "high", "minimal", "xhigh", "max"):
+                # [B3 FIX] Include the canonical "max" level.
                 reasoning = ReasoningConfig(
                     enabled=True,
                     mode=ReasoningMode.EFFORT,
@@ -955,12 +961,23 @@ class CoreRuntimeExecutor:
             model_caps = ModelCapabilities()
 
         # Parse the user's reasoning intent.
+        #
+        # Three distinct states must NOT be collapsed:
+        #   * positive intent - a concrete effort level ("low" ... "max")
+        #   * explicit OFF    - "none" / "off" / "0" (user disabled it)
+        #   * no opinion      - field absent or empty
+        # The previous code collapsed explicit OFF into "no opinion",
+        # which let the SUPPORTED-adaptive branch below re-enable
+        # reasoning at the provider default (B2: "Off" still thought).
         raw_effort = llm_cfg_dict.get("reasoning_effort")
         user_effort_str: Optional[str] = None
         user_wants_reasoning = False
+        user_explicit_off = False
         if raw_effort:
             effort_str = str(raw_effort).lower().strip()
-            if effort_str not in ("none", "off", "0", ""):
+            if effort_str in ("none", "off", "0"):
+                user_explicit_off = True
+            elif effort_str:
                 user_wants_reasoning = True
                 user_effort_str = effort_str
 
@@ -978,8 +995,15 @@ class CoreRuntimeExecutor:
             model_caps.reasoning_details.source = CapabilitySource.MANUAL
 
         # Build the ReasoningConfig for the base request.
+        #
+        # [B3 FIX] "max" is a canonical DeepSeek effort level exposed by
+        # the adapter ladder (none / low / high / max). It was missing
+        # from this whitelist, so selecting "Max" fell through to the
+        # ADAPTIVE branch and the compiler emitted "medium" - a silent
+        # downgrade. The value is forwarded verbatim; the adapter gates
+        # it on the model family.
         if user_wants_reasoning and user_effort_str in (
-            "low", "medium", "high", "minimal", "xhigh",
+            "low", "medium", "high", "minimal", "xhigh", "max",
         ):
             reasoning_cfg = ReasoningConfig(
                 enabled=True,
@@ -987,18 +1011,35 @@ class CoreRuntimeExecutor:
                 effort=user_effort_str,
             )
         elif user_wants_reasoning:
-            # Explicit yes, no level — provider default (adaptive).
+            # Explicit yes, no recognized level - provider default (adaptive).
             reasoning_cfg = ReasoningConfig(
                 enabled=True, mode=ReasoningMode.ADAPTIVE,
             )
+        elif (
+            user_explicit_off
+            and model_caps.reasoning_details.state != CapabilityState.UNSUPPORTED
+        ):
+            # [B2 FIX] Explicit OFF on a reasoning-capable (or unknown)
+            # model. Mirror the chat-mode mapping: keep reasoning enabled
+            # at the contract level but carry effort="none" so the compiler
+            # emits an explicit disable parameter instead of dropping the
+            # block and letting the provider fall back to its default.
+            # UNSUPPORTED models fall through to NONE (nothing to disable).
+            # UNKNOWN models pass through the compiler and the native
+            # adapter fallback still issues the disable.
+            reasoning_cfg = ReasoningConfig(
+                enabled=True,
+                mode=ReasoningMode.EFFORT,
+                effort="none",
+            )
         elif model_caps.reasoning_details.state == CapabilityState.SUPPORTED:
-            # Model supports reasoning but user did not specify effort —
+            # Model supports reasoning but user did not specify effort -
             # let the provider use its default.
             reasoning_cfg = ReasoningConfig(
                 enabled=True, mode=ReasoningMode.ADAPTIVE,
             )
         else:
-            # No reasoning intent, no model support — do not send.
+            # No reasoning intent, no model support - do not send.
             reasoning_cfg = ReasoningConfig(
                 enabled=False, mode=ReasoningMode.NONE,
             )

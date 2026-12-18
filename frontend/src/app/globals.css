@@ -81,7 +81,7 @@
     --background: 60 4% 6%;              /* #0F0F0E */
     --foreground: 60 5% 96%;             /* #F5F5F4 */
 
-    --card: 30 6% 10%;                   /* #1A1918 */
+    --card: 0 0% 9.8%;                   /* #1A1918 */
     --card-foreground: 60 5% 96%;        /* #F5F5F4 */
     --popover: 30 5% 14%;                /* #242321 */
     --popover-foreground: 60 5% 96%;     /* #F5F5F4 */
@@ -116,7 +116,7 @@
     --rb:  224.83  72.5% 52.94%;
     --rby: 44.83 72.5% 52.94%;
     --storbg:  0  0.7% 13.29%;
-    --setbg:  207.69  9.77% 26.08%;
+    --setbg:  0 0% 15.69%;
 
     --markdown-inline-code: #43454a;
 

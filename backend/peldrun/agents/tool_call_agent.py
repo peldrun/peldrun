@@ -10,7 +10,7 @@ Hardened under PR 4 (Centralized Tool Retry & LLM Failure Decoupling):
 - Emits canonical EventType.TOOL_RETRY with attempt count and delay.
 - Restricts non-idempotent/destructive operations to single attempt.
 - Records each discrete attempt in ExecutionState.tool_history.
-- Propagates dynamic reasoning_effort explicitly in each reasoning step.
+- Reasoning effort travels via the LLM binding's base request (single source of truth).
 """
 
 from __future__ import annotations
@@ -454,7 +454,7 @@ class ToolCallAgent(BaseAgent):
     async def think(self, step: int) -> LLMResponse:
         """
         Execute cognitive reasoning phase with decoupled transient LLM retries.
-        Explicitly propagates reasoning_effort from provider configuration to execution loop.
+        Reasoning effort comes from the LLM binding's base request; it is not re-read per step.
 
         Real token-by-token streaming
         -----------------------------
@@ -550,10 +550,21 @@ class ToolCallAgent(BaseAgent):
                 projection_result.stats.summary(),
             )
 
-        effort_val = getattr(getattr(self.llm, "config", None), "reasoning_effort", None)
+        # [B4 FIX] Removed the per-step reasoning_effort override.
+        #
+        # The old code read ``self.llm.config.reasoning_effort`` and
+        # forwarded it as a per-call kwarg. Since M7.2 the executor
+        # binds a ``_ToolCallAgentBridge`` as ``self.llm``, which has
+        # no ``config`` attribute - so the read always returned None
+        # and the override never fired. The reasoning intent is
+        # carried by the bridge's base ``LLMRequest.reasoning``
+        # (built once in CoreRuntimeExecutor from the user's
+        # selection), which is the single source of truth.
+        #
+        # Legacy clients (AsyncLLMClient) also resolve the effort
+        # from their own config inside chat_completion, so dropping
+        # the kwarg here changes nothing for them either.
         extra_call_params: Dict[str, Any] = {}
-        if effort_val:
-            extra_call_params["reasoning_effort"] = effort_val
 
         # ──────────────────────────────────────────────────────────────
         # Streaming buffer state (local to this think() invocation)
