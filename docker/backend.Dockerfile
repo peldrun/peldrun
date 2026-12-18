@@ -14,8 +14,10 @@ ENV PYTHONUNBUFFERED=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PELDRUN_STORAGE_ROOT=/data/storage
 
+# libatomic1 is required by Playwright's bundled Node driver itself, before
+# `playwright install --with-deps` can pull in Chromium's own system libraries.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash git curl ca-certificates \
+ && apt-get install -y --no-install-recommends bash git curl ca-certificates libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
 # Exact, hash-checked versions (same lock files the desktop app uses).

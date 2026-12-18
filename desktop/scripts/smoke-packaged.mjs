@@ -449,7 +449,10 @@ async function installerMode(exePath, opts) {
   const entry = findUninstallEntry();
   if (!entry) fail("PELDRUN entry not found in Add/Remove Programs after install");
   const unExe = uninstallExeOf(entry.UninstallString);
-  const installDir = entry.InstallLocation || (unExe ? path.dirname(unExe) : null);
+  // NSIS templates may write InstallLocation wrapped in literal quotes; strip
+  // them so path.resolve() sees a real absolute path, not a relative '"C:' token.
+  const rawDir = entry.InstallLocation || (unExe ? path.dirname(unExe) : null);
+  const installDir = rawDir ? rawDir.replace(/^"+|"+$/g, "").trim() : null;
   if (!installDir) fail("cannot resolve InstallLocation from the uninstall entry");
   log(`installed at: ${installDir} (DisplayVersion ${entry.DisplayVersion || "?"})`);
 

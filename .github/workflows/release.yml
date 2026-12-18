@@ -170,6 +170,10 @@ jobs:
         working-directory: desktop/launcher
         run: cargo build --release
 
+      - name: Normalize environment permissions (linuxdeploy requires a+rX)
+        if: runner.os == 'Linux'
+        run: chmod -R a+rX desktop/build/env
+
       - name: Package installers (full flavor)
         working-directory: desktop/launcher
         run: |
@@ -177,7 +181,24 @@ jobs:
           # WiX/MSI requires a numeric x.y.z version; prereleases ship NSIS only.
           if [[ "$RUNNER_OS" == "Windows" && "$STABLE" != "true" ]]; then FORMATS="nsis"; fi
           for fmt in $FORMATS; do
-            cargo packager --release --formats "$fmt"
+            if [[ "$RUNNER_OS" == "macOS" ]]; then
+              # Hosted runners occasionally hit "hdiutil detach: DiskArbitration
+              # timeout" inside create-dmg. Retry with stale mounts cleaned up.
+              attempt=1
+              until cargo packager --release --formats "$fmt"; do
+                if (( attempt >= 3 )); then
+                  echo "packaging failed after 3 attempts"
+                  exit 1
+                fi
+                echo "packaging attempt $attempt failed; cleaning stale mounts and retrying"
+                for v in /Volumes/PELDRUN*; do hdiutil detach "$v" -force || true; done
+                rm -f dist/rw.*.dmg
+                attempt=$((attempt + 1))
+                sleep 5
+              done
+            else
+              cargo packager --release --formats "$fmt"
+            fi
           done
 
       - name: Stage the packaged tree (smoke input)
