@@ -582,6 +582,59 @@ async def execute_startup(app: FastAPI):
     except Exception as exc:
         logger.warning("External provider discovery failed on startup (non-fatal): %s", exc)
 
+    # 3b. Rebuild provider-package venvs skipped by the storage migration
+    # (decision D10: venvs embed absolute paths and are not relocatable).
+    # Runs in the background so pip installs never block startup; the
+    # plugin registry is refreshed after a successful rebuild so the
+    # repaired packages become dispatchable without a restart.
+    async def _repair_provider_environments_background() -> None:
+        try:
+            from omweb.provider_packages.package_manager import (
+                provider_package_manager,
+            )
+            missing = provider_package_manager.list_missing_environments()
+            if not missing:
+                return
+            logger.info(
+                "Provider environment repair: %d missing venv(s) detected; "
+                "rebuilding in background.",
+                len(missing),
+            )
+            report = await provider_package_manager.repair_missing_environments()
+            repaired = report.get("repaired") or []
+            failed = report.get("failed") or []
+            if repaired:
+                logger.info(
+                    "Provider environment repair: rebuilt %d venv(s).",
+                    len(repaired),
+                )
+                try:
+                    from peldrun.llm.providers.custom_plugin import (
+                        ensure_plugin_providers_registered,
+                    )
+                    ensure_plugin_providers_registered()
+                except Exception as reg_exc:
+                    logger.warning(
+                        "Post-repair provider registration failed "
+                        "(non-fatal): %s",
+                        reg_exc,
+                    )
+            if failed:
+                logger.warning(
+                    "Provider environment repair: %d venv(s) failed "
+                    "(will retry next startup): %s",
+                    len(failed),
+                    failed,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Provider environment repair task failed (non-fatal): %s",
+                exc,
+                exc_info=True,
+            )
+
+    asyncio.create_task(_repair_provider_environments_background())
+
     # 4. Register installed Provider Packages as runtime adapters.
     try:
         from peldrun.llm.providers.custom_plugin import ensure_plugin_providers_registered

@@ -119,6 +119,7 @@ from omweb.provider_packages.schema import (
     CertificateSpec,
     ProviderCertificateRecord,
 )
+from peldrun.storage_paths import get_data_root, get_store_dir
 
 
 logger = logging.getLogger("omweb.provider_packages.certificate_manager")
@@ -1327,19 +1328,17 @@ def _default_vault_path() -> Path:
     """
     Compute the default path to ``models_vault.json``.
 
-    Deferred import of ``omweb.config`` avoids a circular import at
-    module load time — ``config`` imports from ``peldrun`` which may
-    transitively import ``provider_packages`` depending on the boot
-    order.
+    Uses the unified writable data root so certificate records live in
+    the SAME vault file that ``config_rtr`` reads and writes. The
+    central storage helper has zero omweb dependencies, so importing it
+    here cannot create a circular import.
     """
-    from omweb.config import BACKEND_DIR
-    return BACKEND_DIR / "data" / "models_vault.json"
+    return get_data_root() / "models_vault.json"
 
 
 def _default_storage_root() -> Path:
-    """Compute the default provider-packages storage root."""
-    from omweb.config import BACKEND_DIR
-    return BACKEND_DIR / "storage" / "store" / "providers"
+    """Compute the default provider-packages storage root (unified)."""
+    return get_store_dir("providers")
 
 
 #: Process-wide manager singleton. Wired to the standard paths so

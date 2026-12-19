@@ -143,6 +143,7 @@ from omweb.provider_packages.schema import (
     ProviderPackageVersionRecord,
     ProviderTransport,
 )
+from peldrun.storage_paths import get_store_dir
 
 logger = logging.getLogger("omweb.provider_packages.manager")
 
@@ -1037,6 +1038,94 @@ class ProviderPackageManager:
         )
 
     # ------------------------------------------------------------------
+    # Public API: environment repair (post-migration)
+    # ------------------------------------------------------------------
+
+    def list_missing_environments(self) -> List[Dict[str, str]]:
+        """
+        Filesystem-only scan for installed versions whose venv is absent.
+
+        The storage migration (decision D10) deliberately skips venvs
+        because they embed absolute paths and are not relocatable. The
+        copied ``versions/<v>/`` payloads remain authoritative, so a
+        missing venv is a rebuildable state, not data loss. This scan
+        also heals any venv lost to a crash or manual deletion.
+
+        Returns a list of ``{"provider_id", "version"}`` dicts. Only
+        native/custom transports are considered; compatible packages
+        reuse a built-in adapter and never own a venv.
+        """
+        missing: List[Dict[str, str]] = []
+        for entry in self._registry.list_packages():
+            if entry.transport not in (
+                ProviderTransport.NATIVE.value,
+                ProviderTransport.CUSTOM.value,
+            ):
+                continue
+            for record in entry.installed_versions:
+                version_dir = self._version_dir(entry.id, record.version)
+                if not version_dir.is_dir():
+                    continue
+                env_dir = self._env_dir(entry.id, record.version)
+                if not self._venv_python(env_dir).is_file():
+                    missing.append(
+                        {"provider_id": entry.id, "version": record.version}
+                    )
+        return missing
+
+    async def repair_missing_environments(
+        self,
+        *,
+        progress_callback: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Rebuild every missing venv from its copied version payload.
+
+        For each missing environment, re-read ``manifest.json`` from the
+        version directory and re-run the dependency installer. Failures
+        are isolated per package: one broken rebuild never blocks the
+        others, and a failed venv is simply retried on the next startup
+        (the scan is idempotent).
+
+        Returns ``{"repaired": [...], "failed": [...]}`` where each item
+        carries ``provider_id`` and ``version`` (failed items also carry
+        an ``error`` string). Safe to call when nothing is missing.
+        """
+        repaired: List[Dict[str, str]] = []
+        failed: List[Dict[str, str]] = []
+        for item in self.list_missing_environments():
+            provider_id = item["provider_id"]
+            version = item["version"]
+            version_dir = self._version_dir(provider_id, version)
+            manifest_file = version_dir / MANIFEST_FILENAME
+            try:
+                manifest = ProviderManifest.model_validate(
+                    json.loads(manifest_file.read_text(encoding="utf-8"))
+                )
+                await self._installer.create_environment(
+                    package_dir=version_dir,
+                    environments_root=self._environments_root(provider_id),
+                    version=version,
+                    manifest=manifest,
+                    progress_callback=progress_callback,
+                )
+                repaired.append(item)
+                logger.info(
+                    "Rebuilt missing environment for %s@%s.",
+                    provider_id,
+                    version,
+                )
+            except Exception as exc:
+                failed.append({**item, "error": str(exc)})
+                logger.warning(
+                    "Environment repair failed for %s@%s: %s",
+                    provider_id,
+                    version,
+                    exc,
+                )
+        return {"repaired": repaired, "failed": failed}
+
+    # ------------------------------------------------------------------
     # Internal — conflict check
     # ------------------------------------------------------------------
 
@@ -1386,14 +1475,13 @@ def _default_root() -> Path:
     """
     Compute the default storage root for provider packages.
 
-    Layout: ``<backend>/storage/store/providers/``
+    Layout: ``STORAGE_ROOT/store/providers/`` (unified writable root).
 
-    Mirrors the location used by tool bundles
-    (``<backend>/storage/store/tools/``) and the ``registry.py`` module
-    so both agree on the layout.
+    Mirrors the location used by tool bundles and the ``registry.py``
+    module so both agree on the layout. Packaged application bundles
+    are read-only at runtime, so the root comes from the central helper.
     """
-    backend_root = Path(__file__).resolve().parent.parent.parent
-    return backend_root / "storage" / "store" / "providers"
+    return get_store_dir("providers")
 
 
 #: Process-wide manager singleton, wired to the default registry.

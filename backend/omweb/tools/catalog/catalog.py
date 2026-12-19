@@ -5,7 +5,7 @@ Tool catalog: merged builtin + remote + custom sources with one-click install.
 Mirrors ``omweb.skills.catalog`` but delegates installation to the SHARED
 BundleManager singleton so catalog installs and manual ZIP uploads run the
 exact same validate -> extract -> manifest -> pip -> blob -> register ->
-activate pipeline (backend/storage/store/tools).
+activate pipeline (unified storage root: store/tools).
 
 Integration contract (verified against the live tool stack):
     * One BundleManager instance only. The router-level singleton owns the
@@ -45,6 +45,7 @@ from omweb.tools.registry import (
     sanitize_tool_identifier,
     tool_registry,
 )
+from peldrun.storage_paths import get_data_root, get_store_dir
 
 if TYPE_CHECKING:  # pragma: no cover
     from omweb.tools.bundles.manager import BundleManager
@@ -90,9 +91,8 @@ def _is_catalog_enabled() -> bool:
 
 
 def _default_cache_dir() -> Path:
-    # backend/omweb/tools/catalog/catalog.py -> backend/data
-    backend_root = Path(__file__).resolve().parent.parent.parent.parent
-    return backend_root / "data"
+    # Writable catalog cache under the unified storage root.
+    return get_data_root()
 
 
 def _parse_catalog_payload(payload: Any, *, source_path: Path) -> Dict[str, ToolCatalogItem]:
@@ -382,9 +382,7 @@ class ToolCatalog:
             manager = router_get_manager()
         except Exception:
             from omweb.tools.bundles.manager import BundleManager
-            store_root = tool_registry.storage_dir / "store" / "tools"
-            store_root.mkdir(parents=True, exist_ok=True)
-            manager = BundleManager(store_root)
+            manager = BundleManager(get_store_dir("tools"))
 
         tool_registry.set_bundle_manager(manager)
         return manager

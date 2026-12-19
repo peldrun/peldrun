@@ -101,6 +101,7 @@ from omweb.provider_packages.schema import (
     ProviderPackageRegistryIndex,
     ProviderPackageVersionRecord,
 )
+from peldrun.storage_paths import get_store_dir
 
 logger = logging.getLogger("omweb.provider_packages.registry")
 
@@ -741,18 +742,13 @@ def _default_root() -> Path:
     """
     Compute the default storage root for provider packages.
 
-    Layout: ``<backend>/storage/store/providers/``
+    Layout: ``STORAGE_ROOT/store/providers/`` (unified writable root).
 
-    Mirrors the location used by tool bundles
-    (``<backend>/storage/store/tools/``) so the storage tree is
-    consistent across subsystems.
+    Mirrors the location used by tool bundles so the storage tree is
+    consistent across subsystems. Packaged application bundles are
+    read-only at runtime, so the root comes from the central helper.
     """
-    # __file__ = backend/omweb/provider_packages/registry.py
-    # .parent            = backend/omweb/provider_packages/
-    # .parent.parent     = backend/omweb/
-    # .parent.parent.parent = backend/
-    backend_root = Path(__file__).resolve().parent.parent.parent
-    return backend_root / "storage" / "store" / "providers"
+    return get_store_dir("providers")
 
 
 #: Process-wide registry singleton. Points at the default storage root.
