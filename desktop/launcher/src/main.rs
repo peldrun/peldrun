@@ -149,6 +149,15 @@ fn resolve_config_dir() -> Result<PathBuf, String> {
     Ok(user_data_dir()?.join("peldrun-home").join("config"))
 }
 
+fn resolve_config_dir() -> Result<PathBuf, String> {
+    if let Ok(value) = std::env::var("PELDRUN_CONFIG_DIR") {
+        if !value.trim().is_empty() {
+            return Ok(PathBuf::from(value.trim()));
+        }
+    }
+    Ok(user_data_dir()?.join("peldrun-home").join("config"))
+}
+
 fn backend_command(
     backend_dir: &Path,
     python: &Path,
