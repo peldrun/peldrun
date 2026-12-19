@@ -3,7 +3,7 @@
 AES-256-GCM encryption with a machine-bound key for MCP credentials.
 
 Security model:
-  * Key material lives at ~/.peldrun/secrets.key, OUTSIDE backend/storage/,
+  * Key material lives at ~/.peldrun/secrets.key, OUTSIDE the storage root,
     so it does not travel with project backups or git archives.
   * AAD binds every ciphertext to its logical context (e.g.
     "chat:chat_123:mcp_github") so a leaked token cannot be replayed

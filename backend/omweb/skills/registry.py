@@ -64,6 +64,7 @@ from omweb.skills.manifest import (
     load_skill_package,
 )
 from omweb.skills.storage import INSTALLED_META_FILENAME
+from peldrun.storage_paths import get_storage_root
 
 
 logger = logging.getLogger("omweb.skills.registry")
@@ -306,8 +307,9 @@ class SkillRegistry:
         unless explicitly overridden — this makes the registry trivially
         testable with a temporary directory.
         """
-        backend_dir = Path(__file__).resolve().parent.parent.parent
-        default_storage = backend_dir / "storage"
+        # Unified writable root. Explicit constructor overrides still
+        # win, so tests can inject a temporary directory unchanged.
+        default_storage = get_storage_root()
 
         self.skills_dir: Path = (
             Path(skills_dir)

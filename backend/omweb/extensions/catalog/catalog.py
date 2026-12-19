@@ -87,6 +87,7 @@ from omweb.extensions.registry import (
     ExtensionRegistry,
     extension_registry as default_registry,
 )
+from peldrun.storage_paths import get_data_root
 
 logger = logging.getLogger("omweb.extensions.catalog")
 
@@ -140,9 +141,8 @@ def _is_catalog_enabled() -> bool:
 
 
 def _default_cache_dir() -> Path:
-    """<backend>/data/ -- same location as the provider/skill caches."""
-    backend_root = Path(__file__).resolve().parent.parent.parent.parent
-    return backend_root / "data"
+    """Writable catalog cache root (unified storage root / data)."""
+    return get_data_root()
 
 
 def _parse_catalog_payload(

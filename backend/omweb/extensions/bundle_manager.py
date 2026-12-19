@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 from omweb.extensions.mcp_pool import mcp_session_pool
 from omweb.extensions.registry import extension_registry
 from omweb.extensions.settings_manager import mcp_settings_manager
+from peldrun.storage_paths import get_storage_root
 
 logger = logging.getLogger("omweb.extensions.bundle_manager")
 
@@ -53,8 +54,7 @@ class McpBundleManager:
         if backend_storage_dir is not None:
             self.storage_dir = backend_storage_dir
         else:
-            backend_dir = Path(__file__).resolve().parent.parent.parent
-            self.storage_dir = backend_dir / "storage"
+            self.storage_dir = get_storage_root()
 
         self.bundles_dir = self.storage_dir / "store" / "extensions" / "bundles"
         self.bundles_dir.mkdir(parents=True, exist_ok=True)

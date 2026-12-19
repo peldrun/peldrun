@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from peldrun.storage_paths import get_storage_root
+
 try:
     from jsonschema import validate, ValidationError
     _JSONSCHEMA_AVAILABLE = True
@@ -33,8 +35,7 @@ class McpSettingsManager:
         if backend_storage_dir is not None:
             self.storage_dir = backend_storage_dir
         else:
-            backend_dir = Path(__file__).resolve().parent.parent.parent
-            self.storage_dir = backend_dir / "storage"
+            self.storage_dir = get_storage_root()
 
         self.settings_dir = self.storage_dir / "store" / "extensions" / "settings"
         self.settings_dir.mkdir(parents=True, exist_ok=True)

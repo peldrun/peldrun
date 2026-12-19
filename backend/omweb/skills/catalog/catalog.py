@@ -50,6 +50,7 @@ from omweb.skills.errors import SkillError
 from omweb.skills.manager import SkillManager, skill_manager as default_manager
 from omweb.skills.registry import normalize_skill_id
 from omweb.skills.storage import SkillInstallResult
+from peldrun.storage_paths import get_data_root
 
 logger = logging.getLogger("omweb.skills.catalog")
 
@@ -108,9 +109,8 @@ def _is_catalog_enabled() -> bool:
 
 
 def _default_cache_dir() -> Path:
-    """<backend>/data/ -- same location as provider catalog cache."""
-    backend_root = Path(__file__).resolve().parent.parent.parent.parent
-    return backend_root / "data"
+    """Writable catalog cache root (unified storage root / data)."""
+    return get_data_root()
 
 
 def _parse_catalog_payload(

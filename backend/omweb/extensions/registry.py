@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from omweb.extensions.settings_manager import mcp_settings_manager
+from peldrun.storage_paths import get_storage_root, get_store_dir
 
 logger = logging.getLogger("omweb.extensions.registry")
 
@@ -29,11 +30,15 @@ class ExtensionRegistry:
         self.builtin_dir = Path(__file__).resolve().parent / "builtins"
         self.builtin_dir.mkdir(parents=True, exist_ok=True)
 
-        backend_dir = Path(__file__).resolve().parent.parent.parent
-        self.custom_dir = backend_dir / "storage" / "store" / "extensions"
+        # Unified writable root: installed extensions must survive
+        # read-only packaged application bundles.
+        self.custom_dir = get_store_dir("extensions")
         self.custom_dir.mkdir(parents=True, exist_ok=True)
 
-        legacy_file = backend_dir / "storage" / "extensions.json"
+        # One-time legacy migration source. storage_migration copies
+        # the legacy storage tree into the unified root 1:1, so the old
+        # monolithic file is already there; no beside-code anchor.
+        legacy_file = get_storage_root() / "extensions.json"
         if legacy_file.exists():
             self._migrate_legacy_extensions(legacy_file)
 
