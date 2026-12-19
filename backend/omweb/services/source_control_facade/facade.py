@@ -184,12 +184,20 @@ class SourceControlFacade(
                 set_default_operation_journal(journal)
             self.operation_service = get_default_operation_service()
 
-        # Workspace root and path policy
-        resolved_base = (
-            Path(base_workspace_dir or os.getcwd()).resolve()
-            / "workspaces"
-            / "source_control"
-        )
+        # Workspace root and path policy.
+        # Unified storage root when no explicit workspace directory is
+        # provided, so workspaces live inside the writable storage tree
+        # rather than beside the (possibly read-only) application bundle.
+        if base_workspace_dir is not None:
+            resolved_base = Path(base_workspace_dir).resolve()
+        else:
+            try:
+                from peldrun.storage_paths import get_storage_root
+            except ImportError:  # pragma: no cover
+                from backend.peldrun.storage_paths import get_storage_root
+            resolved_base = (
+                get_storage_root() / "workspaces" / "source_control"
+            )
         resolved_base.mkdir(parents=True, exist_ok=True)
         self._workspace_root = resolved_base
 
