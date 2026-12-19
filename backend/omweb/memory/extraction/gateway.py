@@ -1219,14 +1219,23 @@ class MemoryModelGateway:
         if env_override:
             vault_path = Path(env_override).expanduser()
         else:
-            backend_dir = Path(__file__).resolve().parents[3]
-            for candidate in (
-                backend_dir / "data" / "models_vault.json",
-                backend_dir / "data" / "models_vault copy.json",
-            ):
-                if candidate.is_file():
-                    vault_path = candidate
-                    break
+            # Unified writable data root: the one-time storage migration
+            # copies models_vault.json here, and this module only runs
+            # after the app bootstrap migration, so the unified root is
+            # authoritative (no beside-code legacy fallback).
+            try:
+                from peldrun.storage_paths import get_data_root
+                _unified_data = get_data_root()
+            except Exception:  # noqa: BLE001 - defensive
+                _unified_data = None
+            if _unified_data is not None:
+                for candidate in (
+                    _unified_data / "models_vault.json",
+                    _unified_data / "models_vault copy.json",
+                ):
+                    if candidate.is_file():
+                        vault_path = candidate
+                        break
 
         if vault_path is None or not vault_path.is_file():
             logger.warning(
