@@ -48,8 +48,13 @@ class WorkspaceOperationsMixin:
             possible_path = self._workspace_root / workspace_id
 
             if not possible_path.exists():
-                backend_root = Path(__file__).resolve().parent.parent.parent
-                storage_root = backend_root / "storage"
+                # Unified storage root (the previous parent count
+                # resolved to services/, so recovery never scanned).
+                try:
+                    from peldrun.storage_paths import get_storage_root
+                except ImportError:  # pragma: no cover
+                    from backend.peldrun.storage_paths import get_storage_root
+                storage_root = get_storage_root()
 
                 # 1. Scan storage/chats/
                 chats_storage = storage_root / "chats"

@@ -28,6 +28,14 @@ from ._imports import *  # noqa: F401,F403
 from ._imports import logger
 
 from ._connection_record import _ConnectionRecord
+
+# Same layout rationale as source_control_auth_settings: resolve the
+# storage root through omweb.config (same package tree) rather than
+# the peldrun package, which cannot load under backend.* layouts.
+try:
+    from omweb.config import STORAGE_ROOT
+except ImportError:  # pragma: no cover - alternate package layout
+    from backend.omweb.config import STORAGE_ROOT
 from .mixins import (
     AuditAndMappingMixin,
     AuditMixin,
@@ -129,11 +137,10 @@ class SourceControlFacade(
             else get_default_audit_logger()
         )
 
-        # Centralized data directory for durable configs (keys, connections)
-        # This dynamically resolves the root `backend` directory, avoiding `backend/backend`.
-        # __file__ is `backend/omweb/services/source_control_facade.py`.
-        backend_root = Path(__file__).resolve().parent.parent.parent.parent
-        self._data_root = backend_root / "data" / "source_control"
+        # Centralized data directory for durable configs (keys, connections).
+        # Unified writable root so packaged read-only bundles can persist
+        # connections, settings, and the operation journal.
+        self._data_root = Path(STORAGE_ROOT) / "data" / "source_control"
         self._data_root.mkdir(parents=True, exist_ok=True)
 
         # Operation service (deferred import to avoid circular import)

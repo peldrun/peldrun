@@ -467,12 +467,14 @@ class CreateWorkspaceTool(SourceControlTool):
         if not for_provider:
             try:
                 import json
-                from pathlib import Path
-                # Resolve the path to backend/data/source_control/connections.json
-                # __file__ is backend/integrations/source_control/tools/create_workspace.py
-                # parent x4 goes up to the `backend` directory
-                backend_root = Path(__file__).resolve().parent.parent.parent.parent
-                conn_file = backend_root / "data" / "source_control" / "connections.json"
+                # Read the connections index from the unified writable
+                # data root. Dual import mirrors the subsystem convention
+                # so both package layouts resolve the storage helper.
+                try:
+                    from peldrun.storage_paths import get_data_root
+                except ImportError:  # pragma: no cover
+                    from backend.peldrun.storage_paths import get_data_root
+                conn_file = get_data_root() / "source_control" / "connections.json"
                 if conn_file.exists():
                     data = json.loads(conn_file.read_text(encoding="utf-8"))
                     for conn in data.get("connections", []):

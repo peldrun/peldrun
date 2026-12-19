@@ -132,3 +132,38 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo test
         run: cargo test
+
+  storage-guard:
+    name: No beside-code storage anchors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fail if any non-allowlisted backend file anchors state beside the code
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Persistent state must live under the unified writable storage
+          # root (peldrun.storage_paths), never beside the possibly
+          # read-only application bundle. These legacy anchor forms are
+          # therefore forbidden in the backend.
+          PATTERN='backend_root / "storage"|backend_root / "data"|backend_dir / "storage"|backend_dir / "data"|_backend_root / "storage"|_backend_root / "data"|BACKEND_DIR / "storage"|BACKEND_DIR / "data"|backend/storage'
+          # Legitimately allowed to reference legacy paths:
+          #   storage_migration.py        -> the one-time migration tool; it
+          #                                  documents the tree it copies FROM.
+          #   model_resolution.py         -> read-only legacy fallback (D7).
+          #   path_policy.py              -> bootstrap/read fallback for
+          #                                  isolated runs.
+          #   resource_monitor/config.py  -> legacy monitor-DB read fallback.
+          #   search_usage_store.py       -> historical comment only.
+          ALLOWLIST='backend/peldrun/storage_migration\.py|backend/omweb/agent_bridge_parts/dispatcher/model_resolution\.py|backend/integrations/source_control/git/path_policy\.py|backend/omweb/resource_monitor/config\.py|backend/peldrun/runtime/search_usage_store\.py'
+          OFFENDERS=$(git grep -lE "$PATTERN" -- backend | grep -vE "$ALLOWLIST" || true)
+          if [ -n "$OFFENDERS" ]; then
+            echo "::error::Beside-code storage anchors found outside the allowlist:"
+            echo "$OFFENDERS"
+            echo "Offending lines:"
+            git grep -nE "$PATTERN" -- backend | grep -vE "$ALLOWLIST" || true
+            echo "Route all persistent state through peldrun.storage_paths (get_storage_root / get_data_root / get_store_dir)."
+            exit 1
+          fi
+          echo "OK: no beside-code storage anchors outside the allowlist."

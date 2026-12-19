@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, TYPE_CHECKING
 
 from omweb.tools.base import SovereignBaseTool
+from peldrun.storage_paths import get_storage_root, get_store_dir
 
 if TYPE_CHECKING:  # pragma: no cover — avoid hard import cycle
     from omweb.tools.bundles.manager import BundleManager
@@ -69,20 +70,24 @@ class ToolRegistry:
 
     def __init__(self) -> None:
         backend_dir = Path(__file__).resolve().parent.parent.parent
-        storage_dir = backend_dir / "storage"
+        # Unified writable storage root (honors PELDRUN_STORAGE_ROOT).
+        # Packaged application bundles are read-only at runtime, so tool
+        # state must never be anchored beside the code directory.
+        storage_dir = get_storage_root()
         self.backend_dir = backend_dir
         self.storage_dir = storage_dir
         self.builtins_dir = Path(__file__).resolve().parent / "builtins"
-        self.custom_tools_dir = storage_dir / "store" / "tools" / "custom"
+        tools_root = get_store_dir("tools")
+        self.custom_tools_dir = tools_root / "custom"
         self.custom_tools_dir.mkdir(parents=True, exist_ok=True)
-        self.state_file = storage_dir / "store" / "tools" / "tools_state.json"
+        self.state_file = tools_root / "tools_state.json"
         self._builtin_tools: Dict[str, Dict[str, Any]] = self._init_builtin_tools()
         self._loaded_custom_instances: Dict[str, SovereignBaseTool] = {}
         self._bundle_manager: Optional["BundleManager"] = None
 
         # M7.5: Centralized per-tool settings (schema validation + atomic I/O).
-        # NOTE: ToolSettingsManager expects the storage root (i.e. backend/storage),
-        # not the backend root, so that bundle settings align with BundleStorage.
+        # NOTE: ToolSettingsManager expects the unified storage root so that
+        # bundle settings align with BundleStorage under the same root.
         from omweb.tools.settings_manager import ToolSettingsManager
         self.settings_manager = ToolSettingsManager(storage_dir)
 

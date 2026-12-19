@@ -569,11 +569,20 @@ class EncryptedFileVault(CredentialVault):
     """
     backend_name = "encrypted-file"
 
-    def __init__(self, storage_path: str = "data/source_control/secrets.enc") -> None:
+    def __init__(self, storage_path: Optional[str] = None) -> None:
         from pathlib import Path
         from cryptography.fernet import Fernet
-
-        self._path = Path(storage_path)
+        if storage_path:
+            self._path = Path(storage_path)
+        else:
+            # Default to the unified writable data root. The previous
+            # default was CWD-relative, which broke when the process
+            # was launched from another directory.
+            try:
+                from peldrun.storage_paths import get_data_root
+            except ImportError:  # pragma: no cover
+                from backend.peldrun.storage_paths import get_data_root
+            self._path = get_data_root() / "source_control" / "secrets.enc"
         self._path.parent.mkdir(parents=True, exist_ok=True)
 
         key_path = self._path.parent / ".vault_key"
@@ -788,10 +797,14 @@ def _build_default_vault(environment: str) -> CredentialVault:
     # Development: prefer keyring, fallback to encrypted file, then memory.
     keyring_vault = KeyringVault()
 
-    # Resolve absolute path to backend/data/source_control/secrets.enc
-    from pathlib import Path
-    backend_root = Path(__file__).resolve().parent.parent.parent.parent
-    storage_path = backend_root / "data" / "source_control" / "secrets.enc"
+    # Unified writable data root: secrets must survive read-only
+    # packaged bundles. The dual import mirrors the subsystem
+    # convention so both package layouts resolve the helper.
+    try:
+        from peldrun.storage_paths import get_data_root
+    except ImportError:  # pragma: no cover - alternate package layout
+        from backend.peldrun.storage_paths import get_data_root
+    storage_path = get_data_root() / "source_control" / "secrets.enc"
 
     encrypted_vault = EncryptedFileVault(storage_path=str(storage_path))
     fallback = FallbackVault([keyring_vault, encrypted_vault, InMemoryVault()])

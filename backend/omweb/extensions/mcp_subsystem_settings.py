@@ -9,7 +9,7 @@ live in the persistent tool cache; per-chat auth decisions live in
 chat_mcp_auth.json. This file is orthogonal to all of them.
 
 Storage:
-    backend/storage/mcp/settings.json
+    STORAGE_ROOT/mcp/settings.json
 
 Concurrency:
     Writes are atomic (temp + fsync + os.replace) and serialized by a

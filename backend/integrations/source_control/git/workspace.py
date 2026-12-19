@@ -587,13 +587,13 @@ class GitWorkspaceManager:
         roots: List[Path] = []
         seen: set = set()
         try:
-            backend_root = (
-                Path(__file__).resolve().parent.parent.parent.parent
-            )
-            candidates = [
-                backend_root.parent / "storage",
-                backend_root / "storage",
-            ]
+            # Unified storage root: chat and project workspaces live
+            # under it in every deployment, including packaged builds.
+            try:
+                from peldrun.storage_paths import get_storage_root
+            except ImportError:  # pragma: no cover - alternate layout
+                from backend.peldrun.storage_paths import get_storage_root
+            candidates = [get_storage_root()]
             for candidate in candidates:
                 try:
                     resolved = candidate.resolve()

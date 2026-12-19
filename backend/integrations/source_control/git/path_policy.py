@@ -876,11 +876,9 @@ def _resolve_default_workspace_root() -> Path:
     except Exception:  # noqa: BLE001 — bootstrap fallback
         pass
 
-    try:
-        backend_root = Path(__file__).resolve().parent.parent.parent.parent
-        return (backend_root / "storage" / "workspaces").resolve()
-    except Exception:  # noqa: BLE001 — last resort
-        return Path("~/.peldrun/workspaces").expanduser().resolve()
+    # Last resort when the storage helper is unavailable: the user's
+    # home directory is always writable, unlike a packaged bundle.
+    return Path("~/.peldrun/workspaces").expanduser().resolve()
 
 # ---------------------------------------------------------------------------
 # Default policy singleton
@@ -961,10 +959,14 @@ def _resolve_extra_roots() -> tuple[Path, ...]:
         # default deployment layout.
         pass
 
-    # Fallback: `<backend>/storage`.
+    # Fallback: the unified storage root, for runs where neither the
+    # env override nor project_manager/config could be consulted.
     try:
-        backend_root = Path(__file__).resolve().parent.parent.parent.parent
-        candidates.append((backend_root / "storage").expanduser())
+        try:
+            from peldrun.storage_paths import get_storage_root
+        except ImportError:  # pragma: no cover - alternate layout
+            from backend.peldrun.storage_paths import get_storage_root
+        candidates.append(get_storage_root())
     except Exception:  # noqa: BLE001
         pass
 

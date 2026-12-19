@@ -16,6 +16,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from peldrun.storage_paths import get_store_dir
+
 logger = logging.getLogger(__name__)
 
 
@@ -33,10 +35,9 @@ class AgentRegistry:
     def __init__(self) -> None:
         self.agents_dir = Path(__file__).resolve().parent
         self.builtins_dir = self.agents_dir / "builtins"
-        backend_dir = self.agents_dir.parent.parent
-
-        self.custom_dir = backend_dir / "storage" / "store" / "agents"
-        self.custom_dir.mkdir(parents=True, exist_ok=True)
+        # Unified writable root: custom agents must survive read-only
+        # packaged bundles, so they live under the per-user store root.
+        self.custom_dir = get_store_dir("agents")
         self.state_file = self.custom_dir / "agents_state.json"
 
         # Canonical aliases mapping shorthand names to sovereign persona manifests

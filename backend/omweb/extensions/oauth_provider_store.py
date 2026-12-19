@@ -10,7 +10,7 @@ Why a dedicated store (not per-server env):
     every GitHub-based MCP server the user installs).
 
 Storage:
-    backend/storage/store/oauth_providers/{provider_key}.json
+    STORAGE_ROOT/store/oauth_providers/{provider_key}.json
     where provider_key is a sanitized hostname (e.g. "googleapis.com").
 
 Security:

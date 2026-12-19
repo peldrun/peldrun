@@ -20,6 +20,8 @@ from peldrun.context.schema import (
     SummaryState,
 )
 
+from peldrun.storage_paths import get_data_root, get_storage_root
+
 logger = logging.getLogger("peldrun.context.sidecar")
 
 SIDECAR_FILENAME = "session.context.json"
@@ -89,9 +91,9 @@ def resolve_model_budget_profile(
     if storage_root:
         candidate_paths.append(storage_root / "models_budget.json")
 
-    backend_root = Path(__file__).resolve().parent.parent.parent
-    candidate_paths.append(backend_root / "storage" / "models_budget.json")
-    candidate_paths.append(backend_root / "data" / "models_budget.json")
+    # Unified storage root is authoritative: the one-time migration
+    # copies every legacy budget file into it.
+    candidate_paths.append(get_storage_root() / "models_budget.json")
 
     for path in candidate_paths:
         if path.exists():
@@ -134,9 +136,9 @@ def resolve_model_budget_profile(
     metadata_paths: List[Path] = []
     if storage_root:
         metadata_paths.append(storage_root / "models_metadata.json")
-    _backend_root = Path(__file__).resolve().parent.parent.parent
-    metadata_paths.append(_backend_root / "storage" / "models_metadata.json")
-    metadata_paths.append(_backend_root / "data" / "models_metadata.json")
+    # Unified storage root is authoritative: the one-time migration
+    # copies every legacy metadata file into it.
+    metadata_paths.append(get_storage_root() / "models_metadata.json")
 
     for mpath in metadata_paths:
         if not mpath.exists():
@@ -182,8 +184,7 @@ def resolve_model_budget_profile(
     vault_paths: List[Path] = []
     if storage_root:
         vault_paths.append(storage_root / "models_vault.json")
-    vault_paths.append(_backend_root / "data" / "models_vault.json")
-    vault_paths.append(_backend_root / "storage" / "models_vault.json")
+    vault_paths.append(get_data_root() / "models_vault.json")
 
     for vpath in vault_paths:
         if not vpath.exists():

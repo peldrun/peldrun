@@ -18,7 +18,7 @@ Solves two distinct problems:
 
 Storage layout:
 
-    backend/storage/mcp/tool_cache/{server_id}.json
+    STORAGE_ROOT/mcp/tool_cache/{server_id}.json
 
 On-disk schema:
 

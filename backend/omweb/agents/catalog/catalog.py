@@ -47,6 +47,7 @@ from omweb.agents.catalog.schema import (
     is_installable,
 )
 from omweb.agents.registry import AgentRegistry, agent_registry as default_registry
+from peldrun.storage_paths import get_data_root
 
 logger = logging.getLogger("omweb.agents.catalog")
 
@@ -107,9 +108,8 @@ def _is_catalog_enabled() -> bool:
 
 
 def _default_cache_dir() -> Path:
-    """<backend>/data/ -- same location as skill/provider catalog cache."""
-    backend_root = Path(__file__).resolve().parent.parent.parent.parent
-    return backend_root / "data"
+    """Writable catalog cache root (unified storage root / data)."""
+    return get_data_root()
 
 
 def _normalize_agent_id(raw_id: str) -> str:

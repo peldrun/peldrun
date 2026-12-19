@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, HTTPException
 import httpx
-from omweb.config import BACKEND_DIR, CONFIG_DIR, PROJECT_ROOT, STORAGE_ROOT
+from omweb.config import CONFIG_DIR, PROJECT_ROOT, STORAGE_ROOT
+from peldrun.storage_paths import get_data_root
 from pydantic import BaseModel
 import toml
 
@@ -1348,7 +1349,7 @@ def _read_models_vault() -> Dict[str, Any]:
     Returns ``{}`` on any failure — callers degrade gracefully to a
     ``None`` provider id instead of raising.
     """
-    vault_path = STORAGE_ROOT / "models_vault.json"
+    vault_path = VAULT_FILE
     if not vault_path.exists():
         return {}
     try:
@@ -3057,7 +3058,9 @@ async def _fetch_available_models_impl(payload: FetchModelsRequest):
 # ============================================================
 # File-Based Persistent Models Vault (No Browser Dependence)
 # ============================================================
-VAULT_DIR = BACKEND_DIR / "data"
+# Vault lives under the unified writable data root so packaged
+# (read-only) installs can persist provider connections and keys.
+VAULT_DIR = get_data_root()
 VAULT_FILE = VAULT_DIR / "models_vault.json"
 
 DEFAULT_VAULT = {

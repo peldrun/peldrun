@@ -29,6 +29,7 @@ from omweb.tools.bundles import (
     BundleValidationError,
 )
 from omweb.tools.bundles.manager import BundleManager
+from peldrun.storage_paths import get_store_dir
 
 logger = logging.getLogger("omweb.routers.store.bundles")
 
@@ -50,11 +51,10 @@ def get_bundle_manager() -> BundleManager:
     """
     global _manager
     if _manager is None:
-        from pathlib import Path
-
-        backend_root = Path(__file__).resolve().parent.parent.parent.parent
-        store_root = backend_root / "storage" / "store" / "tools"
-        store_root.mkdir(parents=True, exist_ok=True)
+        # Unified writable root: packaged application bundles are
+        # read-only at runtime, so installs must target the per-user
+        # storage root, never the code directory.
+        store_root = get_store_dir("tools")
         _manager = BundleManager(store_root)
         logger.info("BundleManager singleton initialized at %s", store_root)
     return _manager

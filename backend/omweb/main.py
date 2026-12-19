@@ -33,6 +33,35 @@ from omweb._unicode_setup import install_utf8_console
 install_utf8_console()
 
 import logging
+
+# ---------------------------------------------------------------------
+# Storage bootstrap (must run before any application import below).
+#
+# Migrate legacy beside-code state into the unified storage root.
+# into the unified writable storage root. Several modules imported
+# below anchor paths at import time, and provider-package singletons
+# even create directories in their constructors, so the migration
+# must complete before the first omweb application import.
+#
+# Fail-loud by design: an unusable storage root raises
+# StorageRootError here instead of silently losing user data later.
+# A "partial" report (per-file copy errors) is logged and retried on
+# the next bootstrap because no completion marker is written.
+# ---------------------------------------------------------------------
+from peldrun.storage_migration import ensure_storage_migrated
+
+_storage_migration_report = ensure_storage_migrated()
+logging.getLogger("omweb.main").info(
+    "Storage migration: status=%s copied=%d already=%d conflicts=%d "
+    "errors=%d root=%s",
+    _storage_migration_report.status,
+    _storage_migration_report.copied,
+    _storage_migration_report.already_present,
+    len(_storage_migration_report.conflicts),
+    len(_storage_migration_report.errors),
+    _storage_migration_report.storage_root,
+)
+
 from fastapi import FastAPI
 
 # Import core application instance

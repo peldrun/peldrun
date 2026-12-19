@@ -101,6 +101,7 @@ from omweb.provider_packages.schema import (
     ProviderPackageCatalogItem,
     ProviderPackageInstallResult,
 )
+from peldrun.storage_paths import get_data_root
 
 logger = logging.getLogger("omweb.provider_packages.catalog")
 
@@ -246,24 +247,12 @@ def _resolve_remote_catalog_url() -> str:
 
 
 def _default_cache_dir() -> Path:
+    """Writable cache root for the remote provider catalog.
+
+    Lives under the unified storage root (data/) so packaged
+    read-only installs can persist the remote catalog cache.
     """
-    Compute the default cache directory for the remote catalog.
-
-    Mirrors the location used by ``models_vault.json`` and
-    ``models_metadata.json``:
-
-        <backend>/data/catalog_remote_cache.json
-
-    Deferred path calculation (does not import ``omweb.config``) so
-    this module can be imported in tests without triggering the full
-    config bootstrap.
-    """
-    # __file__ = backend/omweb/provider_packages/catalog.py
-    # .parent            = backend/omweb/provider_packages/
-    # .parent.parent     = backend/omweb/
-    # .parent.parent.parent = backend/
-    backend_root = Path(__file__).resolve().parent.parent.parent
-    return backend_root / "data"
+    return get_data_root()
 
 
 def _load_builtin_catalog() -> Dict[str, ProviderPackageCatalogItem]:

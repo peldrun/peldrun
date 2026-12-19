@@ -140,10 +140,20 @@ fn resolve_storage_root() -> Result<PathBuf, String> {
     Ok(user_data_dir()?.join("peldrun-home").join("storage"))
 }
 
+fn resolve_config_dir() -> Result<PathBuf, String> {
+    if let Ok(value) = std::env::var("PELDRUN_CONFIG_DIR") {
+        if !value.trim().is_empty() {
+            return Ok(PathBuf::from(value.trim()));
+        }
+    }
+    Ok(user_data_dir()?.join("peldrun-home").join("config"))
+}
+
 fn backend_command(
     backend_dir: &Path,
     python: &Path,
     storage: &Path,
+    config: &Path,
     browsers: &Path,
     port_file: &Path,
     internal_token: &str,
@@ -194,6 +204,7 @@ fn backend_command(
         .env("PYTHONUTF8", "1")
         .env("PYTHONUNBUFFERED", "1")
         .env("PELDRUN_STORAGE_ROOT", storage)
+        .env("PELDRUN_CONFIG_DIR", config)
         .env("PLAYWRIGHT_BROWSERS_PATH", browsers)
         .env("PELDRUN_PORT_FILE", port_file)
         .env("PELDRUN_INTERNAL_TOKEN", internal_token)
@@ -400,6 +411,10 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     std::fs::create_dir_all(&storage)
         .map_err(|e| format!("Cannot create storage dir {}: {}", storage.display(), e))?;
     ok(&format!("Storage root: {}", storage.display()));
+    let config_dir = resolve_config_dir()?;
+    std::fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("Cannot create config dir {}: {}", config_dir.display(), e))?;
+    ok(&format!("Config dir: {}", config_dir.display()));
 
     let state_dir = layout.state_dir.clone();
     let log_dir = layout.log_dir.clone();
@@ -417,7 +432,7 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     println!("Starting backend on an OS-assigned loopback port ...");
     let backend_idx = supervisor.start(
         "backend",
-        &mut backend_command(&layout.backend_dir, &python, &storage, &browsers, &port_file, session.internal_token()),
+        &mut backend_command(&layout.backend_dir, &python, &storage, &config_dir, &browsers, &port_file, session.internal_token()),
         &log_dir,
     )?;
     let backend_port = ports::read_port_file(

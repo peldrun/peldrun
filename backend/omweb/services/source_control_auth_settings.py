@@ -65,6 +65,18 @@ from ...integrations.source_control.security.auth_settings import (
 )
 from ...integrations.source_control.errors import ValidationError
 
+# omweb.config lives in the SAME package tree as this module, so it
+# resolves in every import layout. The peldrun package cannot be used
+# here: this module only loads as backend.omweb.services.* (its
+# three-dot integrations imports require that layout), and
+# backend/peldrun/__init__.py performs absolute imports that fail
+# under it. STORAGE_ROOT honours PELDRUN_STORAGE_ROOT and equals
+# peldrun.storage_paths.get_storage_root().
+try:
+    from omweb.config import STORAGE_ROOT
+except ImportError:  # pragma: no cover - alternate package layout
+    from backend.omweb.config import STORAGE_ROOT
+
 if TYPE_CHECKING:
     from .source_control_facade import SourceControlFacade
 
@@ -544,9 +556,9 @@ def _resolve_default_data_dir() -> Path:
     The resolution is intentionally dynamic (based on
     `__file__`), so a moved project root still finds its data.
     """
-    # `__file__` is `backend/omweb/services/source_control_auth_settings.py`.
-    backend_root = Path(__file__).resolve().parent.parent.parent
-    return backend_root / "data" / "source_control"
+    # Unified writable data root, colocated with the facade so every
+    # Source Control file backs up and restores as a single unit.
+    return Path(STORAGE_ROOT) / "data" / "source_control"
 
 
 def get_default_auth_settings_store() -> AuthSettingsStore:

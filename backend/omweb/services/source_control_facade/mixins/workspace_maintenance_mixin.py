@@ -157,13 +157,15 @@ class WorkspaceMaintenanceMixin:
             # Container set #3: legacy backend-relative layout
             # (deployments that predate the project_manager
             # rewrite).
-            backend_root = _Path(
-                __file__
-            ).resolve().parent.parent.parent
-            project_root = backend_root.parent
+            # Unified storage root. The previous backend-relative
+            # computation resolved to services/ (wrong parent
+            # count), so this scan never matched anything.
+            try:
+                from peldrun.storage_paths import get_storage_root
+            except ImportError:  # pragma: no cover
+                from backend.peldrun.storage_paths import get_storage_root
             for _legacy_base in (
-                project_root / "storage" / "chats",
-                backend_root / "storage" / "chats",
+                get_storage_root() / "chats",
             ):
                 if _legacy_base.exists():
                     for chat_dir in _legacy_base.iterdir():

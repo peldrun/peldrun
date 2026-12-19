@@ -12,7 +12,7 @@ packages). Mirrors the safety guarantees of ``omweb.skills.storage``:
 * Atomic commit: the staging dir is renamed into place in one operation.
 * Orphan cleanup removes stale staging/trash dirs from crashed runs.
 
-Disk layout under ``backend/storage/store/agents/``:
+Disk layout under ``STORAGE_ROOT/store/agents/``:
 
     agents/
     ├── agents_state.json          # shared state file (managed by registry)
