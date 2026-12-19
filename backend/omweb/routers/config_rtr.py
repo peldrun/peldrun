@@ -3057,9 +3057,7 @@ async def _fetch_available_models_impl(payload: FetchModelsRequest):
 # ============================================================
 # File-Based Persistent Models Vault (No Browser Dependence)
 # ============================================================
-# The vault holds user secrets and provider connections; it must live in
-# writable per-user storage, never beside the code in a read-only install.
-VAULT_DIR = STORAGE_ROOT / "data"
+VAULT_DIR = BACKEND_DIR / "data"
 VAULT_FILE = VAULT_DIR / "models_vault.json"
 
 DEFAULT_VAULT = {
