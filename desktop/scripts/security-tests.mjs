@@ -184,6 +184,10 @@ try {
     return r.status === 401 ? r : null;
   }, STARTUP_MS);
   await until(() => { guardEarlyExit(); return backendPort > 0; }, STARTUP_MS);
+  // The proxy now answers during boot (progress page / 503 for API), so the
+  // matrix must wait until the launcher reports fully running before probing
+  // the proxied positive paths.
+  await until(() => { guardEarlyExit(); return stdoutAll.includes("PELDRUN is running at"); }, STARTUP_MS);
   console.log(`[security-tests] launcher ready (backend internal port ${backendPort}). Running matrix ...`);
 
   const cookie = secrets.cookie_header;

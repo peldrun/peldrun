@@ -169,7 +169,7 @@ fn default_node_rel() -> &'static str {
 }
 
 /// Must match the KEY computed by prepare-env.mjs.
-fn platform_key() -> &'static str {
+pub(crate) fn platform_key() -> &'static str {
     if cfg!(windows) {
         if cfg!(target_arch = "aarch64") { "win32-arm64" } else { "win32-x64" }
     } else if cfg!(target_os = "macos") {

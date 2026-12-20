@@ -39,6 +39,42 @@ pub struct Routes {
     pub frontend: SocketAddr,
 }
 
+/// Shared boot state: the proxy starts before the upstream services exist.
+/// Until routes are published it serves the local boot progress page; once
+/// publish() lands, requests route to the real backend/frontend.
+pub struct BootControl {
+    routes: std::sync::Mutex<Option<Routes>>,
+    ready: AtomicBool,
+}
+
+impl BootControl {
+    pub fn new() -> Self {
+        Self {
+            routes: std::sync::Mutex::new(None),
+            ready: AtomicBool::new(false),
+        }
+    }
+
+    pub fn publish(&self, routes: Routes) {
+        *self.routes.lock().unwrap() = Some(routes);
+        self.ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    pub fn routes(&self) -> Option<Routes> {
+        *self.routes.lock().unwrap()
+    }
+}
+
+impl Default for BootControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct Proxy {
     shutdown: Arc<AtomicBool>,
 }
@@ -46,7 +82,12 @@ pub struct Proxy {
 impl Proxy {
     // The caller binds the listener so a busy public port fails before any
     // service is started.
-    pub fn start(listener: TcpListener, routes: Routes, session: Arc<Session>) -> Self {
+    pub fn start(
+        listener: TcpListener,
+        boot: Arc<BootControl>,
+        session: Arc<Session>,
+        local: Arc<crate::setup::LocalContext>,
+    ) -> Self {
         let shutdown = Arc::new(AtomicBool::new(false));
         let flag = shutdown.clone();
         thread::spawn(move || {
@@ -54,8 +95,10 @@ impl Proxy {
                 match listener.accept() {
                     Ok((stream, _peer)) => {
                         let session = session.clone();
+                        let local = local.clone();
+                        let boot = boot.clone();
                         thread::spawn(move || {
-                            if let Err(e) = serve(stream, routes, session) {
+                            if let Err(e) = serve(stream, boot, session, local) {
                                 eprintln!("[PROXY ERROR] {}", e);
                             }
                         });
@@ -629,7 +672,12 @@ fn exchange(
     Ok(keep_client)
 }
 
-fn serve(stream: TcpStream, routes: Routes, session: Arc<Session>) -> io::Result<()> {
+fn serve(
+    stream: TcpStream,
+    boot: Arc<BootControl>,
+    session: Arc<Session>,
+    local: Arc<crate::setup::LocalContext>,
+) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut writer = stream.try_clone()?;
@@ -683,6 +731,27 @@ fn serve(stream: TcpStream, routes: Routes, session: Arc<Session>) -> io::Result
                 return Ok(());
             }
         }
+
+        // Launcher-local endpoints (setup wizard state / boot progress). They
+        // ride the same session gate above and never reach an upstream.
+        if req.path == "/__peldrun_setup" || req.path.starts_with("/__peldrun_setup/") {
+            crate::setup::handle_local(&mut writer, &req.method, &req.path, &local)?;
+            return Ok(());
+        }
+
+        // Boot mode: upstream services do not exist yet. Serve the local
+        // progress page (and 503 for API calls) until routes are published.
+        if !boot.is_ready() {
+            crate::setup::serve_boot(&mut writer, &req.method, &req.path)?;
+            return Ok(());
+        }
+        let routes = match boot.routes() {
+            Some(routes) => routes,
+            None => {
+                let _ = error_response(&mut writer, 503, "Service Unavailable");
+                return Ok(());
+            }
+        };
 
         let to_backend = is_api_path(&req.path);
         let target = if to_backend {
@@ -754,5 +823,27 @@ pub fn verify_public_routes(addr: SocketAddr, cookie: &str) -> Result<(), String
             ));
         }
         thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn boot_control_publishes_routes_once() {
+        let boot = BootControl::new();
+        assert!(!boot.is_ready());
+        assert!(boot.routes().is_none());
+        let routes = Routes {
+            backend: SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
+            frontend: SocketAddr::from((Ipv4Addr::LOCALHOST, 2)),
+        };
+        boot.publish(routes);
+        assert!(boot.is_ready());
+        let got = boot.routes().unwrap();
+        assert_eq!(got.backend.port(), 1);
+        assert_eq!(got.frontend.port(), 2);
     }
 }

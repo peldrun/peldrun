@@ -164,6 +164,13 @@ impl Session {
         )
     }
 
+    /// True once the one-time bootstrap ticket has been exchanged for the
+    /// session cookie. Callers that open the browser again afterwards must
+    /// use the plain app URL: the cookie already authenticates that browser.
+    pub fn ticket_consumed(&self) -> bool {
+        self.ticket_used.load(Ordering::SeqCst)
+    }
+
     // Note: Ticket rotation is intentionally omitted here. The handoff
     // protocol now returns the stable base URL (http://127.0.0.1:13088/),
     // relying on the existing valid session cookie. This entirely avoids

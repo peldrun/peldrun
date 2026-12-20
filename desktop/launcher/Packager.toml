@@ -55,6 +55,18 @@ icons = [
 # Use zlib for fast compression. The default LZMA is very slow on large
 # runtime payloads (Python + Node + frontend + backend).
 compression = "zlib"
+# Let the user pick per-user (no admin rights) or per-machine installation.
+# Note: cargo-packager's "both" mode requests elevation once up front.
+install-mode = "both"
+# Installer UI languages. The OS language wins when listed; English is the
+# fallback (first entry). Arabic.nsh ships with cargo-packager itself, so no
+# custom language files are required.
+languages = ["English", "Arabic"]
+# Ask for the UI language before showing the installer pages.
+display-language-selector = true
+# Uninstaller offers an opt-in checkbox to remove per-user app data.
+# Unchecked by default: user data is kept unless explicitly requested.
+appdata-paths = ["$APPDATA/PELDRUN"]
 
 [wix]
 

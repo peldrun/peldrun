@@ -75,11 +75,69 @@ impl Layout {
         }
 
         // 2) Packaged layout near the executable (authoritative for installs).
+        //    Windows (NSIS/WiX) and the staged tree keep resources/ next to
+        //    the executable, so walking ancestors covers them.
         for start in exe_then_cwd() {
             for dir in start.ancestors() {
                 let resources = dir.join("resources");
                 if has_backend_marker(&resources.join("backend")) {
                     return Ok(Self::packaged(dir.to_path_buf(), resources, user_data));
+                }
+            }
+        }
+
+        // 2b) Linux FHS layouts (.deb and AppImage): cargo-packager places the
+        //     binary at usr/bin/<name> and resources at usr/lib/<name>/..., so
+        //     resources are a SIBLING of the binary directory, not an ancestor.
+        //     AppImage mounts the same tree under /tmp/.mount_* and exports
+        //     APPDIR; honor it as an additional hint.
+        #[cfg(not(windows))]
+        {
+            let mut roots: Vec<PathBuf> = Vec::new();
+            if let Ok(appdir) = std::env::var("APPDIR") {
+                if !appdir.trim().is_empty() {
+                    roots.push(PathBuf::from(appdir.trim()));
+                }
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(bin_dir) = exe.parent() {
+                    if let Some(prefix) = bin_dir.parent() {
+                        roots.push(prefix.to_path_buf());
+                    }
+                }
+            }
+            for prefix in roots {
+                for lib_name in ["peldrun-launcher", "peldrun", "PELDRUN"] {
+                    let base = prefix.join("lib").join(lib_name);
+                    for resources in [base.join("resources"), base.clone()] {
+                        if has_backend_marker(&resources.join("backend")) {
+                            return Ok(Self::packaged(base, resources, user_data));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c) macOS .app bundle: the binary lives in Contents/MacOS and the
+        //     resources in Contents/Resources (sibling directories). Probe
+        //     both the preserved target prefix (Resources/resources) and the
+        //     Resources root itself, then anchor the root at the .app bundle.
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(macos_dir) = exe.parent() {
+                    if let Some(contents) = macos_dir.parent() {
+                        let res_root = contents.join("Resources");
+                        for resources in [res_root.join("resources"), res_root.clone()] {
+                            if has_backend_marker(&resources.join("backend")) {
+                                let root = contents
+                                    .parent()
+                                    .map(Path::to_path_buf)
+                                    .unwrap_or_else(|| contents.to_path_buf());
+                                return Ok(Self::packaged(root, resources, user_data));
+                            }
+                        }
+                    }
                 }
             }
         }

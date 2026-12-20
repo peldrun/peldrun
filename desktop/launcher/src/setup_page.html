@@ -1,0 +1,228 @@
+<!-- desktop/launcher/src/setup_page.html -->
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PELDRUN</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #101418; color: #e8edf2;
+  }
+  main { width: min(680px, 92vw); padding: 32px; }
+  h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: 2px; }
+  h2 { font-size: 17px; margin: 28px 0 8px; }
+  p { line-height: 1.55; color: #b7c2cc; margin: 8px 0; }
+  .note { font-size: 13px; }
+  input[type=text] {
+    width: 100%; padding: 11px 12px; font-size: 15px; border-radius: 8px;
+    border: 1px solid #3a4652; background: #1a2129; color: #e8edf2;
+  }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  button {
+    padding: 10px 16px; font-size: 14px; border-radius: 8px; border: 1px solid transparent;
+    background: #2f81f7; color: #fff; cursor: pointer;
+  }
+  button.secondary { background: #24303c; color: #dbe4ec; border-color: #3a4652; }
+  button.ghost { background: transparent; color: #93a1ad; border-color: #3a4652; }
+  button:disabled { opacity: .5; cursor: default; }
+  .error, .warn { padding: 10px 12px; border-radius: 8px; margin-top: 10px; font-size: 14px; white-space: pre-wrap; }
+  .error { background: #3d1d22; color: #ffb3bd; border: 1px solid #6e2a33; }
+  .warn { background: #3a3120; color: #ffd88a; border: 1px solid #6b5a2e; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td { padding: 7px 6px; border-bottom: 1px solid #26303a; }
+  td:first-child { color: #e8edf2; width: 42%; }
+  td:last-child { color: #9fb0bd; }
+  .bar { height: 10px; border-radius: 6px; background: #24303c; overflow: hidden; margin: 14px 0 8px; }
+  .bar > div { height: 100%; width: 0%; background: #2f81f7; transition: width .4s; }
+  #stage { font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>PELDRUN</h1>
+  <p id="subtitle"></p>
+
+  <section id="wizard" hidden>
+    <h2 id="h-storage"></h2>
+    <p id="p-storage"></p>
+    <input id="path" type="text" spellcheck="false" autocomplete="off">
+    <div id="error" class="error" hidden></div>
+    <div id="warnings" class="warn" hidden></div>
+    <div class="row">
+      <button id="continue"></button>
+      <button id="default" class="secondary"></button>
+      <button id="exit" class="ghost"></button>
+    </div>
+  </section>
+
+  <section id="progress" hidden>
+    <h2 id="h-starting"></h2>
+    <div class="bar"><div id="bar"></div></div>
+    <p id="stage"></p>
+  </section>
+
+  <section id="components-section">
+    <h2 id="h-components"></h2>
+    <p class="note" id="p-components"></p>
+    <table id="components"></table>
+  </section>
+</main>
+<script>
+"use strict";
+// Localizable strings. English is the source of truth in code; additional
+// locales are meant to be injected later as data without touching logic.
+const STRINGS = {
+  en: {
+    setupSubtitle: "First-run setup",
+    startingSubtitle: "Starting PELDRUN",
+    hStorage: "Where should your data live?",
+    pStorage: "Conversations, projects and databases are stored in this folder. Pick a location on a disk with enough space. You can change it later.",
+    continueBtn: "Continue with this folder",
+    defaultBtn: "Use the default location",
+    exitBtn: "Cancel and exit",
+    hComponents: "Bundled components",
+    pComponents: "Everything below ships inside this installation. Nothing is downloaded at setup time.",
+    hStarting: "Starting PELDRUN",
+    preparing: "Preparing...",
+    startingServices: "Starting services...",
+    failed: "Startup failed. Check the launcher window or launcher.log.",
+    slow: "Startup is taking longer than expected. Check the launcher window or launcher.log.",
+    cancelled: "Setup cancelled. You can close this tab."
+  }
+};
+const L = STRINGS.en;
+const $ = (id) => document.getElementById(id);
+
+function applyStrings() {
+  $("h-storage").textContent = L.hStorage;
+  $("p-storage").textContent = L.pStorage;
+  $("continue").textContent = L.continueBtn;
+  $("default").textContent = L.defaultBtn;
+  $("exit").textContent = L.exitBtn;
+  $("h-components").textContent = L.hComponents;
+  $("p-components").textContent = L.pComponents;
+  $("h-starting").textContent = L.hStarting;
+  $("stage").textContent = L.preparing;
+}
+
+async function api(path, opts) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch(path, Object.assign({ signal: controller.signal }, opts || {}));
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function renderComponents(list) {
+  const table = $("components");
+  table.innerHTML = "";
+  for (const c of list || []) {
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    const detail = document.createElement("td");
+    name.textContent = c.name;
+    detail.textContent = c.detail;
+    tr.appendChild(name);
+    tr.appendChild(detail);
+    table.appendChild(tr);
+  }
+}
+
+async function init() {
+  applyStrings();
+  try {
+    const state = await api("/__peldrun_setup/state");
+    renderComponents(state.components);
+    if (state.phase === "setup") {
+      $("subtitle").textContent = L.setupSubtitle;
+      $("path").value = state.default_storage || "";
+      $("wizard").hidden = false;
+    } else {
+      $("subtitle").textContent = L.startingSubtitle;
+      $("progress").hidden = false;
+      poll(0);
+    }
+  } catch (e) {
+    $("subtitle").textContent = L.startingSubtitle;
+    $("progress").hidden = false;
+    poll(1);
+  }
+}
+
+function setBusy(busy) {
+  for (const id of ["continue", "default", "exit"]) $(id).disabled = busy;
+}
+
+async function choose(path) {
+  setBusy(true);
+  $("error").hidden = true;
+  $("warnings").hidden = true;
+  try {
+    const res = await api("/__peldrun_setup/storage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path })
+    });
+    if (!res.ok) {
+      $("error").textContent = res.error || "Invalid location.";
+      $("error").hidden = false;
+      setBusy(false);
+      return;
+    }
+    if (res.warnings && res.warnings.length) {
+      $("warnings").textContent = res.warnings.join("\n");
+      $("warnings").hidden = false;
+    }
+    await complete();
+  } catch (e) {
+    $("error").textContent = String(e);
+    $("error").hidden = false;
+    setBusy(false);
+  }
+}
+
+async function complete() {
+  setBusy(true);
+  try { await api("/__peldrun_setup/complete", { method: "POST" }); } catch (e) { /* proceed to polling */ }
+  $("wizard").hidden = true;
+  $("subtitle").textContent = L.startingSubtitle;
+  $("progress").hidden = false;
+  poll(0);
+}
+
+async function poll(failures) {
+  try {
+    const s = await api("/__peldrun_setup/state");
+    failures = 0;
+    if (s.phase === "running") { location.href = "/"; return; }
+    if (s.phase === "error") { $("stage").textContent = L.failed; return; }
+    const suffix = s.stage_index ? " (" + s.stage_index + "/" + s.stages_total + ")" : "";
+    $("stage").textContent = (s.stage || L.preparing) + suffix;
+    $("bar").style.width = (s.percent || 0) + "%";
+  } catch (e) {
+    failures += 1;
+    $("stage").textContent = failures > 40 ? L.slow : L.startingServices;
+  }
+  setTimeout(() => poll(failures), 1500);
+}
+
+$("continue").addEventListener("click", () => choose($("path").value));
+$("default").addEventListener("click", () => complete());
+$("exit").addEventListener("click", async () => {
+  setBusy(true);
+  try { await api("/__peldrun_setup/exit", { method: "POST" }); } catch (e) { /* process may exit first */ }
+  document.querySelector("main").innerHTML = "<h1>PELDRUN</h1><p>" + L.cancelled + "</p>";
+});
+
+init();
+</script>
+</body>
+</html>

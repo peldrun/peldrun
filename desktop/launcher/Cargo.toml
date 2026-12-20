@@ -12,10 +12,11 @@ ctrlc = "3.4"
 getrandom = "0.2"
 # Environment manifest (env.json) parsing; reused later by the local status API.
 serde_json = "1"
-
-# POSIX only: Windows uses a named mutex and needs no file locking crate.
-[target.'cfg(not(windows))'.dependencies]
+# File locking on Unix (single instance) and free-space queries on all
+# platforms (storage location validation).
 fs2 = "0.4"
+# SHA-256 verification for storage relocation (launcher-side, no Python needed).
+sha2 = "0.10"
 
 # Linux system tray and PNG decoding. macOS defers its tray to v2, so these
 # crates are not needed on macOS yet; keeping them out avoids unused-dependency

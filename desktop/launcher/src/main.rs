@@ -8,6 +8,7 @@
 mod activate;
 mod job;
 mod logger;
+mod migrate;
 mod paths;
 mod ports;
 mod probe;
@@ -15,6 +16,8 @@ mod proxy;
 mod runtime;
 mod security;
 mod services;
+mod settings;
+mod setup;
 mod single_instance;
 mod status;
 #[cfg_attr(windows, path = "tray.rs")]
@@ -129,33 +132,6 @@ fn user_data_dir() -> Result<PathBuf, String> {
         let home = std::env::var("HOME").map_err(|_| "HOME is not set.".to_string())?;
         Ok(PathBuf::from(home).join(".config").join("PELDRUN"))
     }
-}
-
-fn resolve_storage_root() -> Result<PathBuf, String> {
-    if let Ok(value) = std::env::var("PELDRUN_STORAGE_ROOT") {
-        if !value.trim().is_empty() {
-            return Ok(PathBuf::from(value.trim()));
-        }
-    }
-    Ok(user_data_dir()?.join("peldrun-home").join("storage"))
-}
-
-fn resolve_config_dir() -> Result<PathBuf, String> {
-    if let Ok(value) = std::env::var("PELDRUN_CONFIG_DIR") {
-        if !value.trim().is_empty() {
-            return Ok(PathBuf::from(value.trim()));
-        }
-    }
-    Ok(user_data_dir()?.join("peldrun-home").join("config"))
-}
-
-fn resolve_config_dir() -> Result<PathBuf, String> {
-    if let Ok(value) = std::env::var("PELDRUN_CONFIG_DIR") {
-        if !value.trim().is_empty() {
-            return Ok(PathBuf::from(value.trim()));
-        }
-    }
-    Ok(user_data_dir()?.join("peldrun-home").join("config"))
 }
 
 fn backend_command(
@@ -347,6 +323,94 @@ fn handoff_or_take_over(user_data: &Path) -> single_instance::InstanceGuard {
     }
 }
 
+// One-shot maintenance commands (user-selectable storage root). These run
+// before the single-instance guard: they only touch the settings file, never
+// the running services. Changes apply on the next launch.
+fn handle_cli_commands(user_data: &Path) -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(first) = args.first() else {
+        return Ok(());
+    };
+    match first.as_str() {
+        "--set-storage-root" => {
+            let value = args
+                .get(1)
+                .ok_or_else(|| "--set-storage-root requires a directory path argument.".to_string())?;
+            let candidate = PathBuf::from(value.trim());
+            // Only guard against the install tree in packaged mode; inside a
+            // development checkout, placing data in the repo is normal.
+            let install_root = paths::Layout::discover(user_data)
+                .ok()
+                .filter(|layout| layout.mode == paths::AppMode::Packaged)
+                .map(|layout| layout.root);
+            let warnings = settings::validate_storage_candidate(&candidate, install_root.as_deref())?;
+            let mut current = settings::Settings::load(user_data).unwrap_or_default();
+            current.storage_root = Some(candidate.clone());
+            current.save(user_data)?;
+            ok(&format!("Storage root saved: {}", candidate.display()));
+            for message in warnings {
+                warn(&message);
+            }
+            warn("Existing data is not moved by this command. Use --move-storage-root <dir> to relocate it with SHA-256 verification.");
+            ok("The new location takes effect the next time PELDRUN starts.");
+            std::process::exit(0);
+        }
+        "--move-storage-root" => {
+            let value = args
+                .get(1)
+                .ok_or_else(|| "--move-storage-root requires a destination directory argument.".to_string())?;
+            let dest = PathBuf::from(value.trim());
+            // Relocation must not race live databases: refuse while running.
+            let _guard = match single_instance::acquire(user_data) {
+                Ok(Some(guard)) => guard,
+                Ok(None) => {
+                    return Err("PELDRUN is running. Stop it (tray Exit or Enter in its console) before moving storage.".to_string());
+                }
+                Err(message) => return Err(message),
+            };
+            if std::env::var("PELDRUN_STORAGE_ROOT").is_ok_and(|v| !v.trim().is_empty()) {
+                warn("PELDRUN_STORAGE_ROOT is set; it will keep overriding the saved location at boot.");
+            }
+            let current = settings::Settings::load(user_data).unwrap_or_default();
+            let (source, _source_kind) = settings::resolve_storage_root(user_data, &current)?;
+            let install_root = paths::Layout::discover(user_data)
+                .ok()
+                .filter(|layout| layout.mode == paths::AppMode::Packaged)
+                .map(|layout| layout.root);
+            let report = migrate::move_storage(&source, &dest, install_root.as_deref())?;
+            let mut updated = current;
+            updated.storage_root = Some(dest.clone());
+            updated.save(user_data)?;
+            ok(&format!(
+                "Moved {} files ({:.1} MiB) with SHA-256 verification.",
+                report.files,
+                report.bytes as f64 / (1024.0 * 1024.0)
+            ));
+            ok(&format!("Storage root is now {} (saved setting).", dest.display()));
+            warn(&format!(
+                "The old data remains at {} . After confirming the app works, you may delete it manually.",
+                source.display()
+            ));
+            std::process::exit(0);
+        }
+        "--show-settings" => {
+            let current = settings::Settings::load(user_data).unwrap_or_default();
+            ok(&format!("Settings file: {}", settings::settings_path(user_data).display()));
+            let (storage, source) = settings::resolve_storage_root(user_data, &current)?;
+            ok(&format!("Storage root: {} ({})", storage.display(), source.label()));
+            let (config, source) = settings::resolve_config_dir(user_data, &current)?;
+            ok(&format!("Config dir: {} ({})", config.display(), source.label()));
+            std::process::exit(0);
+        }
+        other => {
+            // Ignore unknown arguments (desktop environments may inject some,
+            // e.g. macOS process serial numbers) but leave a diagnostic trail.
+            warn(&format!("Ignoring unknown argument: {}", other));
+        }
+    }
+    Ok(())
+}
+
 fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result<(), String> {
     println!("PELDRUN Launcher - milestone 4 (public origin + reverse proxy + handoff)");
 
@@ -416,14 +480,44 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
         }
     }
 
-    let storage = resolve_storage_root()?;
-    std::fs::create_dir_all(&storage)
-        .map_err(|e| format!("Cannot create storage dir {}: {}", storage.display(), e))?;
-    ok(&format!("Storage root: {}", storage.display()));
-    let config_dir = resolve_config_dir()?;
-    std::fs::create_dir_all(&config_dir)
-        .map_err(|e| format!("Cannot create config dir {}: {}", config_dir.display(), e))?;
-    ok(&format!("Config dir: {}", config_dir.display()));
+    let mut launcher_settings = match settings::Settings::load(&user_data) {
+        Ok(s) => s,
+        Err(message) => {
+            warn(&format!("{} Falling back to default locations.", message));
+            settings::Settings::default()
+        }
+    };
+    let default_storage = user_data.join("peldrun-home").join("storage");
+    let local = std::sync::Arc::new(setup::LocalContext {
+        reporter: reporter.clone(),
+        user_data: user_data.clone(),
+        info: setup::build_info(&user_data, &default_storage, &layout, &rt.node_version),
+    });
+    if setup::needs_setup(&user_data, &launcher_settings) {
+        ok("First run detected: opening the setup wizard in your browser.");
+        match setup::run_setup(&public_listener, session.clone(), local.clone(), &layout)? {
+            setup::SetupOutcome::Completed => {
+                launcher_settings = settings::Settings::load(&user_data).unwrap_or_default();
+                ok("Setup completed; continuing startup.");
+            }
+            setup::SetupOutcome::Exit => {
+                ok("Setup cancelled by the user; exiting.");
+                return Ok(());
+            }
+        }
+    }
+    let (storage, storage_source) = settings::resolve_storage_root(&user_data, &launcher_settings)?;
+    if storage_source != settings::PathSource::SettingsFile {
+        std::fs::create_dir_all(&storage)
+            .map_err(|e| format!("Cannot create storage dir {}: {}", storage.display(), e))?;
+    }
+    ok(&format!("Storage root: {} ({})", storage.display(), storage_source.label()));
+    let (config_dir, config_source) = settings::resolve_config_dir(&user_data, &launcher_settings)?;
+    if config_source != settings::PathSource::SettingsFile {
+        std::fs::create_dir_all(&config_dir)
+            .map_err(|e| format!("Cannot create config dir {}: {}", config_dir.display(), e))?;
+    }
+    ok(&format!("Config dir: {} ({})", config_dir.display(), config_source.label()));
 
     let state_dir = layout.state_dir.clone();
     let log_dir = layout.log_dir.clone();
@@ -434,6 +528,26 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
 
     reporter.stage(status::Stage::PreparingPlaywright);
     let browsers = layout.browsers_dir.clone();
+
+    // Start the proxy BEFORE the upstream services exist. In boot mode it
+    // serves a local progress page on every platform (Linux/macOS have no
+    // native splash), then routes to the real services once published.
+    let boot = std::sync::Arc::new(proxy::BootControl::new());
+    let proxy = proxy::Proxy::start(public_listener, boot.clone(), session.clone(), local.clone());
+    ok("Reverse proxy is listening on the public origin (startup progress mode)");
+    // Windows has a working native splash (ui/splash.rs) that already renders
+    // the boot stages, so the browser opens only when the app is ready.
+    // Linux/macOS have no working native splash (D8), so the browser opens
+    // early on the local progress page - their only startup feedback.
+    if !cfg!(windows)
+        && !matches!(std::env::var("PELDRUN_NO_BROWSER").as_deref(), Ok("1"))
+        && !session.ticket_consumed()
+    {
+        match open_browser(&session.bootstrap_url()) {
+            Ok(()) => ok(&format!("Opened default browser at {} (startup progress)", app_url)),
+            Err(message) => warn(&message),
+        }
+    }
 
     let mut supervisor = Supervisor::new()?;
 
@@ -515,15 +629,11 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     ok(&format!("Frontend internal port: {}", frontend_port));
     let _ = std::fs::write(state_dir.join("frontend.port"), frontend_port.to_string());
 
-    let proxy = proxy::Proxy::start(
-        public_listener,
-        proxy::Routes {
-            backend: backend_addr,
-            frontend: frontend_addr,
-        },
-        session.clone(),
-    );
-    ok("Reverse proxy is listening on the public origin");
+    boot.publish(proxy::Routes {
+        backend: backend_addr,
+        frontend: frontend_addr,
+    });
+    ok("Upstream services published to the proxy");
 
     reporter.stage(status::Stage::CheckingServices);
     let frontend_log = supervisor.services[frontend_idx].log_path.clone();
@@ -535,11 +645,17 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     reporter.stage(status::Stage::OpeningBrowser);
     if matches!(std::env::var("PELDRUN_NO_BROWSER").as_deref(), Ok("1")) {
         ok("Browser launch skipped (PELDRUN_NO_BROWSER=1)");
-    } else {
+    } else if cfg!(windows) && !session.ticket_consumed() {
+        // Windows: the native splash covered the boot and no wizard tab is
+        // open. Open the app now via the fresh one-time ticket.
         match open_browser(&session.bootstrap_url()) {
             Ok(()) => ok(&format!("Opened default browser at {}", app_url)),
             Err(message) => warn(&message),
         }
+    } else {
+        // A browser tab is already open (Unix early progress, or the setup
+        // wizard on any platform). It switches to the app once phase==running.
+        ok("Browser will switch from startup progress to the app automatically.");
     }
 
     reporter.running();
@@ -638,6 +754,13 @@ fn main() {
     // functional requirement.
     if let Err(message) = logger::init(&user_data) {
         eprintln!("[WARN] Launcher log could not be initialized: {}", message);
+    }
+
+    // One-shot maintenance commands. These run before the single-instance
+    // guard so they work while the app is running; changes apply next launch.
+    if let Err(message) = handle_cli_commands(&user_data) {
+        fail(&message);
+        std::process::exit(1);
     }
 
     let _instance_guard = match single_instance::acquire(&user_data) {
