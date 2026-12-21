@@ -1,0 +1,85 @@
+# .github/workflows/release-build.yml
+# Automated cross-platform build pipeline for PELDRUN desktop launcher.
+# Triggers on release creation or manual dispatch.
+
+name: Cross-Platform Release Build
+
+on:
+  release:
+    types: [created]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: linux
+            artifact_name: PELDRUN_*_linux.AppImage
+            build_script: node desktop/scripts/build-linux.mjs --out-dir dist
+          - os: macos-latest
+            target: macos
+            artifact_name: PELDRUN_*_macos.dmg
+            build_script: node desktop/scripts/build-macos.mjs --out-dir dist
+          - os: windows-latest
+            target: windows
+            artifact_name: PELDRUN_*_x64-online-setup.exe
+            build_script: node desktop/scripts/build-lite-installer.mjs --out-dir dist
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-dos, x86_64-apple-darwin' || '' }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Linux dependencies (AppImage)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse libfuse2
+          wget -O appimagetool https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          sudo mv appimagetool /usr/local/bin/
+
+      - name: Install frontend dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Prepare environment and code
+        run: |
+          node desktop/scripts/prepare-env.mjs
+          node desktop/scripts/prepare-code.mjs
+          node desktop/scripts/prepare-frontend.mjs
+
+      - name: Build Rust launcher (Release)
+        run: cargo build --release --manifest-path desktop/launcher/Cargo.toml
+
+      - name: Run packaging script
+        run: ${{ matrix.build_script }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: peldrun-${{ matrix.target }}-installer
+          path: desktop/launcher/dist/${{ matrix.artifact_name }}
+          if-no-files-found: error
