@@ -99,7 +99,7 @@ export function CloudProviderCard({
     <motion.div
       {...FADE_UP}
       whileHover={{ y: -2, transition: { duration: 0.15 } }}
-      className="relative p-4 rounded-md border border-card bg-gigbg space-y-3.5 shadow-sm transition-all"
+      className="relative p-4 rounded-md border border-card bg-card space-y-3.5 shadow-sm transition-all"
     >
       <div className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] rounded-t-md bg-gradient-to-r from-transparent via-primary/40 to-transparent opacity-0 hover:opacity-100 transition-opacity" />
 

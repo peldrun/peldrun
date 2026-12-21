@@ -213,7 +213,7 @@ export function LocalEnginesTab({
       {/* =================================================================== */}
       <motion.div
         {...FADE_UP}
-        className="relative p-5 rounded-md border border-card bg-gigbg shadow-sm space-y-4"
+        className="relative p-5 rounded-md border border-card bg-card shadow-sm space-y-4"
       >
         <div className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] rounded-t-md
         bg-gradient-to-r from-transparent via-rb/10 to-transparent" />

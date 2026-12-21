@@ -279,10 +279,10 @@ export function CustomEndpointsTab({
       <motion.div
         {...FADE_UP}
         transition={{ ...FADE_UP.transition, delay: 0.1 }}
-        className="relative p-5 rounded-md border border-border bg-gigbg shadow-sm space-y-4"
+        className="relative p-5 rounded-md border border-border bg-card shadow-sm space-y-4"
       >
         <div className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] rounded-t-md
-         bg-gradient-to-r from-transparent via-rb/60 to-transparent" />
+         bg-gradient-to-r from-transparent via-muted to-transparent" />
 
         {/* Header */}
         <div className="flex items-center gap-2.5 pb-2 border-b border-border/60">
