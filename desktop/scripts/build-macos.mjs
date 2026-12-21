@@ -116,7 +116,19 @@ const dmgStage = path.join(OUT_DIR, "dmg-stage");
 fs.rmSync(dmgStage, { recursive: true, force: true });
 fs.mkdirSync(dmgStage, { recursive: true });
 
-fs.symlinkSync(appDir, path.join(dmgStage, `${appName}.app`), "dir");
+// Best-effort ad-hoc signature: Apple Silicon requires at least an ad-hoc
+// signature for local execution. This is NOT Developer ID signing or
+// notarization (tracked as P4 in release.yml); downloaded copies still show
+// the unidentified-developer Gatekeeper prompt.
+const adhoc = spawnSync("codesign", ["--force", "--deep", "--sign", "-", appDir], { stdio: "inherit" });
+if (adhoc.status !== 0) {
+  log("warning: ad-hoc codesign failed; continuing unsigned (local testing only)");
+}
+
+// Copy the real bundle into the staging folder. A symlink to the build
+// machine's absolute path would be preserved by hdiutil and dangle on the
+// end user's machine (release.yml's hdiutil fallback uses cp -R as well).
+fs.cpSync(appDir, path.join(dmgStage, `${appName}.app`), { recursive: true, verbatimSymlinks: true });
 fs.symlinkSync("/Applications", path.join(dmgStage, "Applications"), "dir");
 
 const hdiutil = spawnSync("hdiutil", [

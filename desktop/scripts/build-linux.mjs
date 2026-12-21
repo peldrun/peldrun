@@ -78,7 +78,11 @@ fs.chmodSync(path.join(usrBinDir, "peldrun-launcher"), 0o755);
 
 fs.symlinkSync("usr/bin/peldrun-launcher", path.join(appDir, "AppRun"));
 
-const resourcesDir = path.join(usrShareDir, "peldrun");
+// paths.rs (2b) discovers packaged resources at <prefix>/lib/peldrun-launcher/resources
+// where prefix is APPDIR or the usr/ ancestor of usr/bin. usr/share/peldrun is NOT
+// probed, so the payload must live under usr/lib to match the launcher contract
+// (the same layout cargo-packager produces for the deb/AppImage flavors).
+const resourcesDir = path.join(appDir, "usr", "lib", "peldrun-launcher", "resources");
 fs.mkdirSync(resourcesDir, { recursive: true });
 for (const dir of ["backend", "config", "frontend", "env"]) {
   log(`  staging ${dir} ...`);
@@ -94,6 +98,8 @@ Type=Application
 Categories=Development;Utility;
 Comment=Professional AI Agent Execution Environment`;
 fs.writeFileSync(path.join(usrShareApps, "peldrun.desktop"), desktopFile);
+// appimagetool expects the desktop entry to be discoverable from the AppDir root.
+fs.copyFileSync(path.join(usrShareApps, "peldrun.desktop"), path.join(appDir, "peldrun.desktop"));
 
 const iconSrc = path.join(DESKTOP, "launcher", "icon.png");
 const iconDst = path.join(usrShareIcons, "peldrun.png");
@@ -104,6 +110,9 @@ if (fs.existsSync(iconSrc)) {
   fs.writeFileSync(iconDst, minimalPng);
   log("  warning: desktop/launcher/icon.png not found, using placeholder icon");
 }
+// Root-level icon copies: appimagetool uses .DirIcon for the AppImage thumbnail.
+fs.copyFileSync(iconDst, path.join(appDir, "peldrun.png"));
+fs.copyFileSync(iconDst, path.join(appDir, ".DirIcon"));
 
 const metainfoDir = path.join(usrShareDir, "metainfo");
 fs.mkdirSync(metainfoDir, { recursive: true });
