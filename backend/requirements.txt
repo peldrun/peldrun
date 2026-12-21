@@ -131,5 +131,9 @@ keyring>=25.0.0
 # opentelemetry-api is transitively pulled by google-api-core today,
 # but we declare both explicitly since automation instruments its own
 # workers, HTTP, and outbox pipelines.
-opentelemetry-api>=1.25.0
-opentelemetry-sdk>=1.25.0
+# Floor raised to 1.45.2: patched release for the open Dependabot moderate
+# advisory on opentelemetry-api (1.45.1 is vulnerable). api and sdk release
+# in lockstep; semantic-conventions follows the sdk pin (0.66b2). The floor
+# also forces uv to move the platform locks past their cached 1.45.1 pins.
+opentelemetry-api>=1.45.2
+opentelemetry-sdk>=1.45.2
