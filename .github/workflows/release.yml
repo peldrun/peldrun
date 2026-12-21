@@ -10,12 +10,16 @@
 # Pipeline: prepare (version guard + one draft) -> build x5 (env -> code ->
 # frontend -> cargo-packager -> smoke) -> docker -> release (SHA256SUMS).
 #
-# Flavors: this workflow builds the FULL (offline) installers. The lite
-# (online) flavor joins in P3 once the launcher downloader and
-# stage-packaged --flavor exist.
+# Flavors: every platform gets the FULL (offline) installers. Windows x64 also
+# gets a LITE (online) installer (desktop/installer/online.nsi, built by
+# desktop/scripts/build-lite-installer.mjs). It carries only the launcher and
+# application code and downloads the environment archive at install time,
+# refusing to use it unless the SHA-256 baked in at build time matches.
 #
 # Environment archives: prepare-env.mjs hashes the platform into the env id,
-# so each platform publishes its own "env-<id>" prerelease (dedup by id).
+# so each platform publishes its own "env-<id>" prerelease (dedup by id). An
+# archive is published once and never overwritten: its digest is embedded in
+# lite installers, and tar+gzip output is not byte-reproducible.
 #
 # Signing: intentionally absent until P4 wires the unified secret scheme;
 # artifacts are unsigned and documented as such.
@@ -155,16 +159,52 @@ jobs:
         working-directory: desktop
         run: node scripts/prepare-frontend.mjs
 
-      - name: Publish the environment archive (dedup by env id)
+      - name: Publish the environment archive (dedup by env id, never overwritten)
         if: env.PUBLISH == 'true'
         run: |
           ID=$(node -p "require('./desktop/build/env.json').id")
+          FILE=$(node -p "require('./desktop/build/env.json').file")
           ENV_TAG="env-$ID"
           gh release view "$ENV_TAG" >/dev/null 2>&1 || \
             gh release create "$ENV_TAG" --prerelease --latest=false --target "$GITHUB_SHA" \
               --title "Runtime $ID (${{ matrix.key }})" \
               --notes "Environment layer $ID for ${{ matrix.key }}, built by CI. Not an application release." || true
-          gh release upload "$ENV_TAG" desktop/build/env-archive/* --clobber
+
+          # tar+gzip output is not byte-reproducible, so a re-upload under the same
+          # env id would change the archive's SHA-256 and break every installer
+          # that already embeds the old digest. Publish once; the .sha256 sidecar
+          # is uploaded last, so its presence means the archive upload completed.
+          if gh release view "$ENV_TAG" --json assets --jq '.assets[].name' | tr -d '\r' | grep -qxF "$FILE.sha256"; then
+            echo "Archive $FILE is already published; keeping the published copy."
+          else
+            gh release upload "$ENV_TAG" "desktop/build/env-archive/$FILE" --clobber
+            gh release upload "$ENV_TAG" "desktop/build/env-archive/$FILE.sha256" --clobber
+          fi
+
+          # Read the published digest back. This, not the local build's digest,
+          # is the value the lite installer embeds and verifies against.
+          mkdir -p desktop/build/published
+          gh release download "$ENV_TAG" --pattern "$FILE.sha256" --dir desktop/build/published --clobber
+          PUBLISHED_SHA=$(awk '{print tolower($1)}' "desktop/build/published/$FILE.sha256" | tr -d '\r')
+          if ! [[ "$PUBLISHED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The published digest for $FILE is malformed: '$PUBLISHED_SHA'"
+            exit 1
+          fi
+
+          # Cross-check the sidecar against the digest GitHub computed for the
+          # uploaded bytes (reported for assets uploaded after mid-2025).
+          API_DIGEST=$(gh api "repos/$GH_REPO/releases/tags/$ENV_TAG" \
+            --jq ".assets[] | select(.name == \"$FILE\") | .digest // empty" | tr -d '\r')
+          if [[ "$API_DIGEST" == sha256:* ]]; then
+            if [[ "${API_DIGEST#sha256:}" != "$PUBLISHED_SHA" ]]; then
+              echo "::error::$FILE.sha256 ($PUBLISHED_SHA) disagrees with the digest GitHub reports for the archive (${API_DIGEST#sha256:})."
+              exit 1
+            fi
+            echo "Digest cross-check passed: $PUBLISHED_SHA"
+          else
+            echo "::warning::GitHub reported no digest for $FILE; relying on the .sha256 sidecar only."
+          fi
+          echo "ENV_SHA256=$PUBLISHED_SHA" >> "$GITHUB_ENV"
 
       - name: Build the launcher (release)
         working-directory: desktop/launcher
@@ -257,7 +297,36 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: desktop
         run: |
-          EXE=$(ls launcher/dist/*.exe | head -n1)
+          # The full installer only: the lite one is built and tested below.
+          EXE=$(ls launcher/dist/*.exe | grep -v -- '-online-setup' | head -n1)
+          node scripts/smoke-packaged.mjs --installer "$EXE"
+
+      - name: Ensure NSIS is available for the lite installer
+        if: matrix.key == 'win32-x64'
+        working-directory: desktop
+        run: |
+          if ! node scripts/build-lite-installer.mjs --probe; then
+            choco install nsis -y --no-progress
+          fi
+          node scripts/build-lite-installer.mjs --probe
+
+      - name: Build the lite (online) installer
+        if: matrix.key == 'win32-x64'
+        working-directory: desktop
+        run: |
+          # With publishing on, ENV_SHA256 is the digest read back from the release
+          # in the step above; otherwise env.json's local digest is used (the
+          # archive is then only a workflow artifact, so the installer is built
+          # but its download cannot be tested).
+          ARGS=()
+          if [[ -n "${ENV_SHA256:-}" ]]; then ARGS+=(--sha256 "$ENV_SHA256"); fi
+          node scripts/build-lite-installer.mjs "${ARGS[@]}"
+
+      - name: Smoke-test the lite installer (downloads and verifies the published runtime)
+        if: matrix.key == 'win32-x64' && env.PUBLISH == 'true'
+        working-directory: desktop
+        run: |
+          EXE=$(ls launcher/dist/*-online-setup.exe | head -n1)
           node scripts/smoke-packaged.mjs --installer "$EXE"
 
       - name: Keep installers as workflow artifacts

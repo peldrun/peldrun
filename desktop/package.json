@@ -13,6 +13,7 @@
     "prepare:frontend": "node scripts/prepare-frontend.mjs",
     "prepare:all": "npm run prepare:env && npm run prepare:code && npm run prepare:frontend",
     "launcher": "cargo build --release --manifest-path launcher/Cargo.toml",
-    "stage": "node scripts/stage-packaged.mjs --release"
+    "stage": "node scripts/stage-packaged.mjs --release",
+    "lite": "node scripts/build-lite-installer.mjs"
   }
 }

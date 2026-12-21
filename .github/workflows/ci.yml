@@ -125,13 +125,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libappindicator3-dev libxdo-dev
+          sudo apt-get install -y libgtk-3-dev libappindicator3-dev libxdo-dev xvfb xvfb xvfb
       - name: cargo check
         run: cargo check --all-targets
       - name: cargo clippy (warnings are errors)
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo test
         run: cargo test
+      - name: Linux tray event loop stays alive (virtual display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test tray_thread_stays_alive -- --ignored --nocapture
 
   storage-guard:
     name: No beside-code storage anchors

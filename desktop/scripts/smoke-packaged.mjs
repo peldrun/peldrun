@@ -454,7 +454,8 @@ async function installerMode(exePath, opts) {
   requireFile(exePath);
 
   log(`silent install: ${exePath}`);
-  const r = spawnSync(exePath, ["/S"], { timeout: 600000, stdio: "ignore", windowsHide: true });
+  // 25 minutes: the lite installer downloads and extracts the whole runtime.
+  const r = spawnSync(exePath, ["/S"], { timeout: 1500000, stdio: "ignore", windowsHide: true });
   if (r.status !== 0) fail(`installer exited ${r.status}`);
 
   // Prefer the entry this install just created: matching version and an
