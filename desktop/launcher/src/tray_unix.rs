@@ -36,18 +36,33 @@ fn run_tray_linux(
     reporter: Arc<Reporter>,
     cmd_tx: mpsc::Sender<TrayCommand>,
 ) -> Result<(), String> {
-    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::platform::unix::EventLoopBuilderExtUnix;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{TrayIconBuilder, TrayIconEvent};
 
-    let event_loop = EventLoop::new();
+    // GTK needs a display server. Fail with a readable message instead of
+    // letting the toolkit panic during initialisation.
+    if !display_available() {
+        return Err(
+            "No graphical session found (DISPLAY and WAYLAND_DISPLAY are unset); \
+             the tray icon is unavailable. Stop PELDRUN with Ctrl+C or Enter in the terminal."
+                .to_string(),
+        );
+    }
+
+    // The launcher's main thread is busy supervising the services, so the tray
+    // owns its own thread. tao refuses to build an event loop off the main
+    // thread unless this is requested explicitly, and GTK is initialised on
+    // the thread that creates the loop, so every GTK object below must stay
+    // on this thread.
+    let event_loop = EventLoopBuilder::new().with_any_thread(true).build();
 
     let menu = Menu::new();
     let open_item = MenuItem::new("Open PELDRUN", true, None);
-    let status_item = MenuItem::new("Status...", true, None);
     let separator = PredefinedMenuItem::separator();
     let exit_item = MenuItem::new("Exit", true, None);
-    menu.append_items(&[&open_item, &status_item, &separator, &exit_item])
+    menu.append_items(&[&open_item, &separator, &exit_item])
         .map_err(|e| format!("Cannot build tray menu: {}", e))?;
 
     let open_id = open_item.id().clone();
@@ -85,7 +100,8 @@ fn run_tray_linux(
 
 /// Entry point for the launcher to start the system tray.
 ///
-/// On Linux the tray runs on a worker thread with its own tao event loop.
+/// On Linux the tray runs on a worker thread with its own tao event loop
+/// (built with `with_any_thread`, see `run_tray_linux`).
 /// On macOS the tray requires the main thread; that path is deferred to v2
 /// and we emit a warning so users exit via Ctrl+C or Enter in the console.
 pub fn start_tray(
@@ -135,47 +151,56 @@ pub fn start_tray(
     }
 }
 
+/// Tray icon compiled into the binary. Embedding it removes any dependency on
+/// where the package manager (deb, AppImage) places loose resource files.
+#[cfg(target_os = "linux")]
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/tray-icon.png");
+
+/// True when a graphical session is reachable (X11 or Wayland).
+#[cfg(target_os = "linux")]
+fn display_available() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+}
+
 #[cfg(target_os = "linux")]
 fn load_icon() -> Result<tray_icon::Icon, String> {
-    // Try icon.png next to the executable, then in the assets directory.
-    let candidates = icon_candidates();
-    for path in &candidates {
-        if path.is_file() {
-            let img = image_from_png(path)?;
-            return Ok(img);
-        }
-    }
-    // Fall back to a tiny 1x1 transparent icon so the tray still appears.
-    tray_icon::Icon::from_rgba(vec![0, 0, 0, 0], 1, 1)
-        .map_err(|e| format!("Cannot build fallback icon: {}", e))
-}
-
-#[cfg(target_os = "linux")]
-fn icon_candidates() -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            out.push(dir.join("icon.png"));
-            out.push(dir.join("tray-icon.png"));
-            // Packaged layout: resources/env/... ; icon at install root.
-            out.push(dir.join("resources").join("tray-icon.png"));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        out.push(cwd.join("icon.png"));
-        out.push(cwd.join("tray-icon.png"));
-    }
-    out
-}
-
-#[cfg(target_os = "linux")]
-fn image_from_png(path: &std::path::Path) -> Result<tray_icon::Icon, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
-    let img = image::load_from_memory(&bytes)
-        .map_err(|e| format!("Cannot decode {}: {}", path.display(), e))?;
+    let img = image::load_from_memory(TRAY_ICON_PNG)
+        .map_err(|e| format!("Cannot decode the embedded tray icon: {}", e))?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     tray_icon::Icon::from_rgba(rgba.into_raw(), w, h)
-        .map_err(|e| format!("Cannot build icon: {}", e))
+        .map_err(|e| format!("Cannot build the tray icon: {}", e))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_icon_decodes() {
+        assert!(load_icon().is_ok());
+    }
+
+    #[test]
+    fn embedded_icon_is_a_png() {
+        assert_eq!(&TRAY_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    /// Regression test for the tray thread dying at start-up because tao
+    /// refused to build its event loop off the main thread. Needs an X server:
+    ///   xvfb-run -a cargo test tray_thread_stays_alive -- --ignored
+    #[test]
+    #[ignore = "needs a display server (run under xvfb-run)"]
+    fn tray_thread_stays_alive() {
+        let reporter = Arc::new(Reporter::new());
+        let handle = start_tray(reporter, Instant::now(), 0, 0).expect("tray handle");
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        let thread = handle._thread.as_ref().expect("tray thread");
+        assert!(
+            !thread.is_finished(),
+            "the tray event loop exited right after start-up"
+        );
+    }
 }
