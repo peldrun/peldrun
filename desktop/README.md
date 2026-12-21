@@ -681,3 +681,28 @@ Tracked honestly; each item closes with evidence.
 | `docs/desktop-audit/DECISIONS.md` | Architecture decisions D1–D11 |
 | `docs/desktop-audit/GATE-2.md`, `GATE-3.md` | Windows launcher + security gate evidence |
 | `docs/desktop-audit/RUNBOOK.md`, `inventory.*`, `DEPENDENCY-MAP.md` | Phase-1 audit (describes the former Electron system; historical only) |
+
+
+لنظام macOS:
+# 1. تحضير البيئة والكود (على جهاز Mac)
+node desktop/scripts/prepare-env.mjs
+node desktop/scripts/prepare-code.mjs
+node desktop/scripts/prepare-frontend.mjs
+
+# 2. بناء النواة بصيغة Release
+cargo build --release --manifest-path desktop/launcher/Cargo.toml
+
+# 3. توليد حزمة .dmg
+node desktop/scripts/build-macos.mjs
+
+لنظام Linux:
+# 1. تحضير البيئة والكود (على جهاز Linux)
+node desktop/scripts/prepare-env.mjs
+node desktop/scripts/prepare-code.mjs
+node desktop/scripts/prepare-frontend.mjs
+
+# 2. بناء النواة بصيغة Release
+cargo build --release --manifest-path desktop/launcher/Cargo.toml
+
+# 3. توليد حزمة .AppImage (تأكد من تثبيت appimagetool)
+node desktop/scripts/build-linux.mjs

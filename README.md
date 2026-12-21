@@ -346,15 +346,15 @@ PELDRUN:
 
 ## Requirements
 
-| Requirement                 | Current setup                  |
-| --------------------------- | ------------------------------ |
-| Operating system            | Windows                        |
-| Python                      | 3.12+                          |
-| Node.js                     | Required                       |
-| npm                         | Required                       |
-| Git                         | Required                       |
-| Optional local inference    | LM Studio or Ollama            |
-| Optional browser automation | Playwright browser environment |
+| Requirement                 | Current setup                                  |
+| --------------------------- | ---------------------------------------------- |
+| Operating system            | Windows, macOS (12.0+), or Linux (x64/ARM64)   |
+| Python                      | 3.12+ (bundled in packaged releases)           |
+| Node.js                     | Required for dev; bundled in packaged releases |
+| npm                         | Required                                       |
+| Git                         | Required                                       |
+| Optional local inference    | LM Studio or Ollama                            |
+| Optional browser automation | Playwright browser environment                 |
 
 ### 1. Clone
 

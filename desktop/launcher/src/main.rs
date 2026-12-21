@@ -38,6 +38,8 @@ use services::{spawn_service, stop_all, Service};
 
 const PUBLIC_PORT: u16 = 13088;
 const FRONTEND_ATTEMPTS: usize = 3;
+const RESTART_MAX_ATTEMPTS: u32 = 3;
+const RESTART_BASE_DELAY: Duration = Duration::from_secs(2);
 const HANDOFF_DEADLINE: Duration = Duration::from_secs(120);
 const HANDOFF_POLL: Duration = Duration::from_millis(500);
 
@@ -100,14 +102,48 @@ impl Supervisor {
         Ok(self.services.len() - 1)
     }
 
-    fn discard(&mut self, index: usize) {
-        if index < self.services.len() {
-            let mut service = self.services.remove(index);
-            stop_all(std::slice::from_mut(&mut service));
-        }
-    }
-}
+// desktop/launcher/src/main.rs
+     fn discard(&mut self, index: usize) {
+         if index < self.services.len() {
+             let mut service = self.services.remove(index);
+             stop_all(std::slice::from_mut(&mut service));
+         }
+     }
 
+     fn restart(
+         &mut self,
+         index: usize,
+         command: &mut Command,
+         log_dir: &Path,
+     ) -> Result<(), String> {
+         if index >= self.services.len() {
+             return Err("Invalid service index for restart".to_string());
+         }
+
+         let name = self.services[index].name;
+         let mut old_service = self.services.remove(index);
+         stop_all(std::slice::from_mut(&mut old_service));
+
+         let mut service = spawn_service(name, command, log_dir)?;
+         if let Err(message) = self.job.assign(&service.child) {
+             if !matches!(std::env::var("PELDRUN_ALLOW_UNCONTAINED").as_deref(), Ok("1")) {
+                 stop_all(std::slice::from_mut(&mut service));
+                 return Err(format!(
+                     "{} could not be contained by the launcher job: {}. Set PELDRUN_ALLOW_UNCONTAINED=1 to run uncontained (development only).",
+                     name, message
+                 ));
+             }
+             warn(&format!(
+                 "{} is not contained by the launcher job: {} (PELDRUN_ALLOW_UNCONTAINED=1)",
+                 name, message
+             ));
+         }
+
+         ok(&format!("{} restarted (pid {})", name, service.child.id()));
+         self.services.insert(index, service);
+         Ok(())
+     }
+}
 impl Drop for Supervisor {
     fn drop(&mut self) {
         stop_all(&mut self.services);
@@ -573,7 +609,7 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
         &mut supervisor.services[backend_idx].child,
         Duration::from_secs(60),
     )?;
-    let backend_addr = SocketAddr::from((ports::LOOPBACK, backend_port));
+    let mut backend_addr = SocketAddr::from((ports::LOOPBACK, backend_port));
     ok(&format!("Backend internal port: {}", backend_port));
     // Enable graceful backend shutdown via its launcher-only control path.
     // The frontend has no control endpoint and is stopped by signal/force.
@@ -641,7 +677,7 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     if frontend_port == 0 {
         return Err(last_error);
     }
-    let frontend_addr = SocketAddr::from((ports::LOOPBACK, frontend_port));
+    let mut frontend_addr = SocketAddr::from((ports::LOOPBACK, frontend_port));
     ok(&format!("Frontend internal port: {}", frontend_port));
     let _ = std::fs::write(state_dir.join("frontend.port"), frontend_port.to_string());
 
@@ -738,15 +774,126 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
             break;
         }
 
-        // Monitor child processes
-        for service in supervisor.services.iter_mut() {
-            if let Some(exit) = service.child.try_wait().map_err(|e| e.to_string())? {
+        // Monitor child processes. A crashed service is restarted with backoff
+        // (3 attempts: 2s/4s/8s); routes are re-published after each recovery.
+        // Exhausting the attempts is fatal. Shutdown requests stay responsive
+        // between attempts.
+        for index in 0..supervisor.services.len() {
+            let exit = match supervisor.services[index].child.try_wait() {
+                Ok(Some(exit)) => exit,
+                Ok(None) => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            let name = supervisor.services[index].name;
+            warn(&format!(
+                "{} stopped unexpectedly ({}). See log: {}",
+                name,
+                exit,
+                supervisor.services[index].log_path.display()
+            ));
+
+            let mut recovered = false;
+            for attempt in 1..=RESTART_MAX_ATTEMPTS {
+                if rx.try_recv().is_ok()
+                    || matches!(tray_handle.try_recv(), Some(tray::TrayCommand::Exit))
+                {
+                    proxy.stop();
+                    return Ok(());
+                }
+                let delay = RESTART_BASE_DELAY * 2u32.pow(attempt - 1);
+                warn(&format!(
+                    "Restarting {} (attempt {}/{}) in {}s ...",
+                    name,
+                    attempt,
+                    RESTART_MAX_ATTEMPTS,
+                    delay.as_secs()
+                ));
+                thread::sleep(delay);
+
+                let result = (|| -> Result<(), String> {
+                    if index == backend_idx {
+                        let _ = std::fs::remove_file(&port_file);
+                        supervisor.restart(
+                            index,
+                            &mut backend_command(
+                                &layout.backend_dir,
+                                &python,
+                                &storage,
+                                &config_dir,
+                                &browsers,
+                                &port_file,
+                                session.internal_token(),
+                            ),
+                            &log_dir,
+                        )?;
+                        let port = ports::read_port_file(
+                            &port_file,
+                            &mut supervisor.services[index].child,
+                            Duration::from_secs(60),
+                        )?;
+                        backend_addr = SocketAddr::from((ports::LOOPBACK, port));
+                        supervisor.services[index].control = Some(services::ControlEndpoint {
+                            addr: backend_addr,
+                            token: session.internal_token().to_string(),
+                        });
+                        let log = supervisor.services[index].log_path.clone();
+                        probe::wait_ready_with_headers(
+                            "backend",
+                            &mut supervisor.services[index].child,
+                            backend_addr,
+                            "/api/health",
+                            |code| code == 200,
+                            Duration::from_secs(180),
+                            Duration::from_secs(3),
+                            &log,
+                            &session.internal_header_line(),
+                        )?;
+                    } else {
+                        let port = ports::reserve_loopback()?;
+                        supervisor.restart(
+                            index,
+                            &mut frontend_command(&layout, &node, mode, port, backend_addr.port()),
+                            &log_dir,
+                        )?;
+                        frontend_addr = SocketAddr::from((ports::LOOPBACK, port));
+                        let log = supervisor.services[index].log_path.clone();
+                        probe::wait_ready(
+                            "frontend",
+                            &mut supervisor.services[index].child,
+                            frontend_addr,
+                            "/",
+                            |code| (200..500).contains(&code),
+                            Duration::from_secs(120),
+                            Duration::from_secs(5),
+                            &log,
+                        )?;
+                        let _ = std::fs::write(state_dir.join("frontend.port"), port.to_string());
+                    }
+                    Ok(())
+                })();
+
+                match result {
+                    Ok(()) => {
+                        boot.publish(proxy::Routes {
+                            backend: backend_addr,
+                            frontend: frontend_addr,
+                        });
+                        ok(&format!("{} recovered; routes re-published", name));
+                        recovered = true;
+                        break;
+                    }
+                    Err(message) => {
+                        warn(&format!("{} restart attempt {} failed: {}", name, attempt, message));
+                    }
+                }
+            }
+            if !recovered {
                 proxy.stop();
                 return Err(format!(
-                    "{} stopped unexpectedly ({}). See log: {}",
-                    service.name,
-                    exit,
-                    service.log_path.display()
+                    "{} could not be restarted after {} attempts. See log: {}",
+                    name,
+                    RESTART_MAX_ATTEMPTS,
+                    supervisor.services[index].log_path.display()
                 ));
             }
         }
