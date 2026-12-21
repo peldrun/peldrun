@@ -172,9 +172,20 @@ fn backend_command(
     lines.push("            await send({'type': 'http.response.start', 'status': 403, 'headers': [(b'content-type', b'text/plain; charset=utf-8'), (b'content-length', str(len(body)).encode('ascii'))]})".to_string());
     lines.push("            await send({'type': 'http.response.body', 'body': body})".to_string());
     lines.push("            return".to_string());
+    lines.push("        if scope['type'] == 'http' and scope.get('path') == '/__peldrun_shutdown':".to_string());
+    lines.push("            srv = _ctl.get('server')".to_string());
+    lines.push("            if srv is not None:".to_string());
+    lines.push("                srv.should_exit = True".to_string());
+    lines.push("            body = b'{\"ok\":true}'".to_string());
+    lines.push("            await send({'type': 'http.response.start', 'status': 200, 'headers': [(b'content-type', b'application/json'), (b'content-length', str(len(body)).encode('ascii'))]})".to_string());
+    lines.push("            await send({'type': 'http.response.body', 'body': body})".to_string());
+    lines.push("            return".to_string());
     lines.push("        await self.app(scope, receive, send)".to_string());
+    lines.push("_ctl = {}".to_string());
     lines.push("config = uvicorn.Config(_Guard(_app), log_level='info', interface='asgi3')".to_string());
-    lines.push("uvicorn.Server(config).run(sockets=[sock])".to_string());
+    lines.push("_server = uvicorn.Server(config)".to_string());
+    lines.push("_ctl['server'] = _server".to_string());
+    lines.push("_server.run(sockets=[sock])".to_string());
     let code = format!("{}\n", lines.join("\n"));
 
     let mut cmd = Command::new(python);
@@ -564,6 +575,12 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     )?;
     let backend_addr = SocketAddr::from((ports::LOOPBACK, backend_port));
     ok(&format!("Backend internal port: {}", backend_port));
+    // Enable graceful backend shutdown via its launcher-only control path.
+    // The frontend has no control endpoint and is stopped by signal/force.
+    supervisor.services[backend_idx].control = Some(services::ControlEndpoint {
+        addr: backend_addr,
+        token: session.internal_token().to_string(),
+    });
 
     let backend_log = supervisor.services[backend_idx].log_path.clone();
     let elapsed = probe::wait_ready_with_headers(

@@ -1,13 +1,29 @@
+// desktop/launcher/src/services.rs
 // Child process supervision: per-service logs, spawning, and tree shutdown.
 
 use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Launcher-only control endpoint a service exposes for graceful shutdown.
+/// Reached on the service's internal loopback port with the internal guard
+/// token; never routed through the public proxy nor reachable from a browser.
+#[derive(Clone)]
+pub struct ControlEndpoint {
+    pub addr: SocketAddr,
+    pub token: String,
+}
 
 pub struct Service {
     pub name: &'static str,
     pub child: Child,
     pub log_path: PathBuf,
+    /// Some for services accepting a graceful-stop request (backend);
+    /// None for services stopped only by signal/force (frontend).
+    pub control: Option<ControlEndpoint>,
 }
 
 // Rotate the previous log to .1 and open a fresh append-mode log file.
@@ -59,12 +75,62 @@ pub fn spawn_service(
         .stderr(Stdio::from(stderr))
         .spawn()
         .map_err(|e| format!("Failed to start {}: {}", name, e))?;
-    Ok(Service { name, child, log_path })
+    Ok(Service { name, child, log_path, control: None })
 }
 
-// Stop services in reverse start order with a graceful shutdown phase.
+/// Bounded window a graceful service gets to exit on its own before force.
+const GRACEFUL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Ask the backend to stop gracefully via its launcher-only control path.
+/// Best-effort: any failure simply falls through to the force-stop path.
+fn request_graceful_stop(control: &ControlEndpoint) {
+    let Ok(mut stream) = TcpStream::connect_timeout(&control.addr, Duration::from_secs(2)) else {
+        return;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let req = format!(
+        "POST /__peldrun_shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nx-peldrun-internal: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        control.token
+    );
+    let _ = stream.write_all(req.as_bytes());
+    let _ = stream.flush();
+    // Drain the small reply so the server observes a complete request.
+    let mut buf = [0u8; 256];
+    let _ = stream.read(&mut buf);
+}
+
+// Stop services in reverse start order: graceful first (where supported),
+// then a bounded wait, then force-stop whatever is still alive.
 pub fn stop_all(services: &mut [Service]) {
+    // Phase 1: request graceful shutdown where a control endpoint exists.
+    // The backend drains in-flight requests and closes its databases cleanly.
+    for service in services.iter().rev() {
+        if let Some(control) = &service.control {
+            println!("Stopping {} (graceful)...", service.name);
+            request_graceful_stop(control);
+        }
+    }
+
+    // Phase 2: give graceful services a bounded window to exit on their own.
+    let deadline = Instant::now() + GRACEFUL_TIMEOUT;
     for service in services.iter_mut().rev() {
+        if service.control.is_some() {
+            while Instant::now() < deadline {
+                match service.child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    // Phase 3: force-stop whatever is still alive (reverse start order).
+    for service in services.iter_mut().rev() {
+        if matches!(service.child.try_wait(), Ok(Some(_))) {
+            continue;
+        }
         println!("Stopping {} (process tree)...", service.name);
         #[cfg(unix)]
         unsafe {
@@ -82,7 +148,7 @@ pub fn stop_all(services: &mut [Service]) {
     }
 
     #[cfg(unix)]
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(2));
 
     for service in services.iter_mut().rev() {
         #[cfg(unix)]
