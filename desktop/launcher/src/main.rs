@@ -27,7 +27,6 @@ mod tray;
 mod splash_unix;
 mod ui;
 
-use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -683,22 +682,22 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     })
     .map_err(|e| format!("Failed to set Ctrl-C handler: {}", e))?;
 
-    // On Windows release builds the launcher runs with no console, so stdin
-    // is invalid and read_line would return Ok(0) immediately, signalling a
-    // shutdown. Only install the reader when a real terminal is attached.
-    if std::io::stdin().is_terminal() {
-        thread::spawn(move || {
-            let mut line = String::new();
-            let _ = std::io::stdin().read_line(&mut line);
-            let _ = tx.send(());
-        });
-    } else {
-        // `tx` is intentionally dropped here. The shutdown channel remains
-        // open via the `tx_ctrlc` clone held by the Ctrl-C handler, so
-        // `rx.recv_timeout` continues to block until either Ctrl-C fires or
-        // the tray sends Exit.
-        drop(tx);
-    }
+    // Stdin shutdown reader. A deliberate line (Enter in a terminal, or a
+    // newline written through a pipe by a test harness) requests shutdown.
+    // EOF and read errors are ignored on purpose: Windows release builds have
+    // no console and the smoke harness points stdin at a null device, where
+    // read_line returns Ok(0) immediately and must NOT stop the app. The
+    // channel stays usable regardless because the Ctrl-C handler holds its
+    // own sender (`tx_ctrlc`) and the tray has a separate command path.
+    thread::spawn(move || {
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(0) | Err(_) => {}
+            Ok(_) => {
+                let _ = tx.send(());
+            }
+        }
+    });
 
     loop {
         // Check for tray commands (non-blocking)
