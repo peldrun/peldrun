@@ -974,25 +974,75 @@ fn main() {
         }
     };
 
-    let reporter = std::sync::Arc::new(status::Reporter::new());
-    #[cfg(windows)]
-    let splash = ui::splash::start(reporter.clone());
-    #[cfg(not(windows))]
-    let splash = crate::splash_unix::start(reporter.clone());
-    let result = run(reporter.clone(), user_data);
-    match &result {
-        Ok(()) => reporter.stopped(),
-        Err(message) => reporter.error(message),
-    }
-    splash.finish();
-    match result {
-        Ok(()) => {
-            ok("All services stopped. No orphan processes should remain.");
-            ok("Single-instance handoff channel closed; IPC file removed.");
+    #[cfg(not(target_os = "macos"))]
+    {
+        let reporter = std::sync::Arc::new(status::Reporter::new());
+        #[cfg(windows)]
+        let splash = ui::splash::start(reporter.clone());
+        #[cfg(not(windows))]
+        let splash = crate::splash_unix::start(reporter.clone());
+        let result = run(reporter.clone(), user_data);
+        match &result {
+            Ok(()) => reporter.stopped(),
+            Err(message) => reporter.error(message),
         }
-        Err(message) => {
-            fail(&message);
-            std::process::exit(1);
+        splash.finish();
+        match result {
+            Ok(()) => {
+                ok("All services stopped. No orphan processes should remain.");
+                ok("Single-instance handoff channel closed; IPC file removed.");
+            }
+            Err(message) => {
+                fail(&message);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // macOS: Cocoa requires the event loop on the main thread (plan 1.1).
+    // The supervisor runs on a worker; the main thread owns the tray and
+    // forwards Open/Exit through a channel. The loop exits only after the
+    // supervisor finished, so shutdown stays clean (no orphan processes).
+    #[cfg(target_os = "macos")]
+    {
+        let reporter = std::sync::Arc::new(status::Reporter::new());
+        let splash = crate::splash_unix::start(reporter.clone());
+        let (cmd_tx, cmd_rx) = mpsc::channel::<tray::TrayCommand>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        tray::set_macos_tray_rx(cmd_rx);
+        let worker_reporter = reporter.clone();
+        let worker = thread::Builder::new()
+            .name("peldrun-supervisor".into())
+            .spawn(move || {
+                let result = run(worker_reporter, user_data);
+                let _ = done_tx.send(());
+                result
+            });
+        let worker = match worker {
+            Ok(w) => w,
+            Err(message) => {
+                fail(&format!("Cannot spawn supervisor thread: {}", message));
+                std::process::exit(1);
+            }
+        };
+        tray::run_macos_event_loop(cmd_tx, done_rx);
+        let result = worker
+            .join()
+            .unwrap_or_else(|_| Err("supervisor thread panicked".to_string()));
+        match &result {
+            Ok(()) => reporter.stopped(),
+            Err(message) => reporter.error(message),
+        }
+        splash.finish();
+        match result {
+            Ok(()) => {
+                ok("All services stopped. No orphan processes should remain.");
+                ok("Single-instance handoff channel closed; IPC file removed.");
+            }
+            Err(message) => {
+                fail(&message);
+                std::process::exit(1);
+            }
         }
     }
 }

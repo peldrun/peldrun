@@ -20,10 +20,9 @@ fs2 = "0.4"
 # SHA-256 verification for storage relocation (launcher-side, no Python needed).
 sha2 = "0.10"
 
-# Linux system tray and PNG decoding. macOS defers its tray to v2, so these
-# crates are not needed on macOS yet; keeping them out avoids unused-dependency
-# warnings during CI.
-[target.'cfg(target_os = "linux")'.dependencies]
+# System tray + event loop + PNG decoding on Linux and macOS (plan 1.1).
+# Windows keeps its native Win32 tray and does not use these crates.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 tray-icon = "0.27"
 tao = "0.38"
 image = { version = "0.25", default-features = false, features = ["png"] }
