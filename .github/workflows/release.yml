@@ -131,8 +131,18 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl wget git xz-utils file binutils build-essential pkg-config \
-            libgtk-3-dev libappindicator3-dev libxdo-dev xvfb
+            ca-certificates curl wget git xz-utils zstd file binutils build-essential pkg-config \
+            libgtk-3-dev libappindicator3-dev libxdo-dev xvfb \
+            dpkg-dev fakeroot desktop-file-utils
+          # GitHub CLI is preinstalled on hosted runners but NOT in the bare
+          # container; the publish/upload steps need it. Install from the
+          # official apt repo (covers both amd64 and arm64).
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+            -o /usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+            > /etc/apt/sources.list.d/github-cli.list
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh
 
       - uses: actions/checkout@v6
 
