@@ -1683,3 +1683,5 @@ See [LICENSE](LICENSE) for the complete license text.
 <sub>PELDRUN is an evolving project. The runtime, interface, installation experience, and capabilities will continue to improve toward a more complete personal AI execution environment.</sub>
 
 </div>
+
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/peldrun/peldrun)
