@@ -289,8 +289,8 @@ export default function ProjectsPage() {
             >
               <div className="flex items-start justify-between mb-4">
                 <div className="flex-1 min-w-0">
-                  <h3 className="text-lg font-semibold truncate mb-1">{project.name}</h3>
-                  <p className="text-sm text-muted-foreground line-clamp-2">{project.description || "No description"}</p>
+                  <h3 className="text-lg capitalize font-bold truncate mb-1">{project.name}</h3>
+                  <p className="text-xs text-muted-foreground line-clamp-2">{project.description || "No description"}</p>
                 </div>
                 <button
                   onClick={(e) => {
@@ -305,11 +305,11 @@ export default function ProjectsPage() {
               <div className="flex items-center gap-4 text-xs text-muted-foreground mb-4">
                 <div className="flex items-center gap-1">
                   <Calendar size={12} />
-                  <span>{formatDate(project.created_at)}</span>
+                  <span className="text-xxs">{formatDate(project.created_at)}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <MessageSquare size={12} />
-                  <span>{chatCounts[project.id] ?? 0} chats</span>
+                  <span className="text-xxs">{chatCounts[project.id] ?? 0} chats</span>
                 </div>
               </div>
 

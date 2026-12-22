@@ -180,15 +180,15 @@ export default function ExecutionsPage() {
         )}
 
       {!isLoading && !error && runs.length > 0 && (
-        <div className="border border-border rounded-lg overflow-hidden">
+        <div className="border border-border rounded-md bg-custom text-black  overflow-hidden">
           <table className="w-full text-sm">
             <thead className="bg-muted/40 text-xs uppercase tracking-wider text-muted-foreground">
               <tr>
-                <th className="text-left px-3 py-2 font-medium">Run</th>
-                <th className="text-left px-3 py-2 font-medium">Status</th>
-                <th className="text-left px-3 py-2 font-medium">Trigger</th>
-                <th className="text-left px-3 py-2 font-medium">Started</th>
-                <th className="text-left px-3 py-2 font-medium">v</th>
+                <th className="text-left px-3 py-2 font-medium text-black">Run</th>
+                <th className="text-left px-3 py-2 font-medium text-black">Status</th>
+                <th className="text-left px-3 py-2 font-medium text-black">Trigger</th>
+                <th className="text-left px-3 py-2 font-medium text-black">Started</th>
+                <th className="text-left px-3 py-2 font-medium text-black">v</th>
                 <th className="w-8"></th>
               </tr>
             </thead>
@@ -196,7 +196,7 @@ export default function ExecutionsPage() {
               {runs.map((run) => (
                 <tr
                   key={run.run_id}
-                  className="border-t border-border hover:bg-muted/30 transition-colors"
+                  className="border-t border-border bg-card hover:bg-muted transition-colors"
                 >
                   <td className="px-3 py-2 font-mono text-xs">
                     {truncateId(run.run_id, 8)}

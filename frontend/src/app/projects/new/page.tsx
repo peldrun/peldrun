@@ -176,7 +176,7 @@ export default function NewProjectPage() {
       <form
         onSubmit={handleSubmit}
         onKeyDown={handleKeyDown}
-        className="bg-card border border-border rounded-lg p-6 shadow-sm"
+        className="bg-card border border-card rounded-md p-6 shadow-sm"
       >
         {/* Project Name */}
         <div className="mb-6">
@@ -194,7 +194,7 @@ export default function NewProjectPage() {
               setName(e.target.value);
               if (validationError) setValidationError(null);
             }}
-            className={`w-full px-3 py-2 bg-background border rounded-md
+            className={`w-full px-3 py-2 bg-muted border rounded-sm
                        focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary
                        ${validationError ? "border-destructive" : "border-border"}`}
             placeholder="My Awesome Project"
@@ -220,7 +220,7 @@ export default function NewProjectPage() {
             id="project-description-input"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            className="w-full px-3 py-2 bg-background border border-border rounded-md
+            className="w-full px-3 py-2 bg-muted border border-border rounded-md
                        focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary
                        resize-none"
             placeholder="A brief description of what this project is about..."
@@ -261,10 +261,10 @@ export default function NewProjectPage() {
               return (
                 <label
                   key={value}
-                  className={`relative flex flex-col p-3 border rounded-md cursor-pointer transition-colors ${
+                  className={`relative flex flex-col p-3 border rounded-sm cursor-pointer transition-colors ${
                     isActive
-                      ? "border-primary bg-primary/5"
-                      : "border-border hover:border-primary/40"
+                      ? "border-rb bg-rb/5"
+                      : "border-border hover:border-primary/40 shadow-sm"
                   } ${isCreating ? "opacity-60 pointer-events-none" : ""}`}
                 >
                   <input

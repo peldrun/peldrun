@@ -153,7 +153,7 @@ export function EventPreview({ event, compact = false }: Props) {
           </>
         )}
       </div>
-      <p className="text-sm whitespace-pre-wrap break-words line-clamp-3">
+      <p className="text-sm whitespace-pre-wrap break-words line-clamp-3" dir="auto">
         {parsed.content ?? (
           <span className="italic text-muted-foreground">
             (no textual content)
