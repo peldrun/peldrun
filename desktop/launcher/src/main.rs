@@ -572,7 +572,12 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
     });
     if setup::needs_setup(&user_data, &launcher_settings) {
         ok("First run detected: opening the setup wizard in your browser.");
-        match setup::run_setup(&public_listener, session.clone(), local.clone(), &layout)? {
+        // Hide the native splash while the browser wizard is on screen so it
+        // cannot cover the folder choice (plan 2). Cleared on every outcome.
+        reporter.set_setup_active(true);
+        let outcome = setup::run_setup(&public_listener, session.clone(), local.clone(), &layout);
+        reporter.set_setup_active(false);
+        match outcome? {
             setup::SetupOutcome::Completed => {
                 launcher_settings = settings::Settings::load(&user_data).unwrap_or_default();
                 ok("Setup completed; continuing startup.");

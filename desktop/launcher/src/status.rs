@@ -11,6 +11,7 @@
 // still reported because they are real verification checkpoints.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub const STAGE_COUNT: usize = 9;
@@ -132,6 +133,10 @@ impl Status {
 pub struct Reporter {
     state: Mutex<Status>,
     file: Mutex<Option<PathBuf>>,
+    // True while the browser-based first-run wizard is active. The native
+    // Windows splash hides itself during setup so it cannot cover the wizard.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    setup_active: AtomicBool,
 }
 
 impl Default for Reporter {
@@ -145,6 +150,7 @@ impl Reporter {
         Self {
             state: Mutex::new(Status { phase: Phase::Stopped, stage: None, detail: None }),
             file: Mutex::new(None),
+            setup_active: AtomicBool::new(false),
         }
     }
 
@@ -183,6 +189,17 @@ impl Reporter {
 
     pub fn snapshot(&self) -> Status {
         self.state.lock().unwrap().clone()
+    }
+
+    /// Mark the first-run browser wizard as active/inactive. The native
+    /// splash reads this to hide while the wizard is on screen.
+    pub fn set_setup_active(&self, active: bool) {
+        self.setup_active.store(active, Ordering::SeqCst);
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn setup_active(&self) -> bool {
+        self.setup_active.load(Ordering::SeqCst)
     }
 
     fn update(&self, status: Status) {

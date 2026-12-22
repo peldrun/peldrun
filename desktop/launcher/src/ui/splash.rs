@@ -212,7 +212,14 @@ unsafe extern "system" fn wndproc(
             match snapshot.phase {
                 crate::status::Phase::Starting => {
                     state.seen_start.set(true);
-                    let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
+                    if state.reporter.setup_active() {
+                        // First-run wizard is in the browser; get out of its
+                        // way so the user can see and use it (plan 2).
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                        let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
                 }
                 crate::status::Phase::Error => {
                     let _ = KillTimer(hwnd, TIMER_ID);
