@@ -24,6 +24,6 @@
       "sha256": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"
     }
   },
-  "envRevision": 2,
+  "envRevision": 3,
   "includeBrowsers": true
 }
