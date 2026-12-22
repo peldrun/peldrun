@@ -7,7 +7,9 @@ description = "PELDRUN desktop launcher: local service supervisor"
 publish = false
 
 [dependencies]
-ctrlc = "3.4"
+# "termination" also traps SIGTERM and SIGHUP on Unix, so `kill` and logout
+# run the same graceful shutdown path as Ctrl+C (plan 1.2).
+ctrlc = { version = "3.4", features = ["termination"] }
 # OS CSPRNG for session tokens. Never use a pseudo-random generator here.
 getrandom = "0.2"
 # Environment manifest (env.json) parsing; reused later by the local status API.

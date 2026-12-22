@@ -52,12 +52,34 @@ pub fn spawn_service(
     let (log, log_path) = open_log(log_dir, name)?;
     let stderr = log.try_clone().map_err(|e| e.to_string())?;
     #[cfg(unix)]
-    unsafe {
+    {
         use std::os::unix::process::CommandExt;
-        command.pre_exec(|| {
-            libc::setpgid(0, 0);
-            Ok(())
-        });
+        // PDEATHSIG is tied to the *thread* that spawns the child. The launcher
+        // spawns services from a long-lived thread, so thread death == process
+        // death here. Preserve this invariant if the supervisor is ever moved.
+        #[cfg(target_os = "linux")]
+        let parent_pid = std::process::id() as libc::pid_t;
+        unsafe {
+            command.pre_exec(move || {
+                libc::setpgid(0, 0);
+                #[cfg(target_os = "linux")]
+                {
+                    // SIGTERM (not SIGKILL) so uvicorn/Node can drain and close
+                    // their own children (e.g. Playwright browsers) on exit.
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // Race: the parent may have died between fork and prctl.
+                    if libc::getppid() != parent_pid {
+                        // The launcher's SIGTERM handler is inherited across
+                        // fork; restore the default so this actually terminates.
+                        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                        libc::kill(libc::getpid(), libc::SIGTERM);
+                    }
+                }
+                Ok(())
+            });
+        }
     }
     #[cfg(windows)]
     {
