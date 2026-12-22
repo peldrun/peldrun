@@ -101,6 +101,8 @@ const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>LSUIElement</key>
+  <true/>
 </dict>
 </plist>`;
 fs.writeFileSync(path.join(contentsDir, "Info.plist"), infoPlist);

@@ -11,8 +11,19 @@ use std::time::Instant;
 
 use crate::status::Reporter;
 
+// macOS only: the Cocoa event loop and the tray must live on the main thread,
+// while the supervisor runs on a worker (plan 1.1). main() hands the command
+// receiver to start_tray() through this slot before spawning the worker.
+#[cfg(target_os = "macos")]
+static MACOS_TRAY_RX: std::sync::Mutex<Option<mpsc::Receiver<TrayCommand>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+pub fn set_macos_tray_rx(rx: mpsc::Receiver<TrayCommand>) {
+    *MACOS_TRAY_RX.lock().unwrap() = Some(rx);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum TrayCommand {
     OpenBrowser,
     Exit,
@@ -144,11 +155,14 @@ pub fn start_tray(
     #[cfg(target_os = "macos")]
     {
         let _ = reporter;
-        eprintln!(
-            "[WARN] System tray is not yet available on macOS. \
-             Use Ctrl+C or Enter in the console to stop PELDRUN."
-        );
-        let (_cmd_tx, cmd_rx) = mpsc::channel();
+        // The tray itself runs on the main thread (run_macos_event_loop); here
+        // we only adopt the receiving end of its command channel so the
+        // supervisor loop in run() can poll Open/Exit unchanged.
+        let cmd_rx = MACOS_TRAY_RX
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| "macOS tray command channel was not initialized".to_string())?;
         Ok(TrayHandle {
             _thread: None,
             cmd_rx,
@@ -156,9 +170,94 @@ pub fn start_tray(
     }
 }
 
+/// Main-thread Cocoa event loop + menu-bar tray for macOS (plan 1.1).
+/// Blocks until the supervisor signals completion via `done_rx`, then returns
+/// so main() can join the worker and report a clean shutdown. Open/Exit menu
+/// clicks, tray clicks and Dock-less Reopen all forward to the supervisor.
+#[cfg(target_os = "macos")]
+pub fn run_macos_event_loop(cmd_tx: mpsc::Sender<TrayCommand>, done_rx: mpsc::Receiver<()>) {
+    use std::time::Duration;
+    use tao::event::Event;
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    use tao::platform::run_return::EventLoopExtRunReturn;
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{TrayIconBuilder, TrayIconEvent};
+
+    // Accessory policy + no default menu: a menu-bar agent with no Dock icon.
+    // A dedicated app menu carries Quit so Cmd+Q routes to graceful shutdown.
+    let mut event_loop = EventLoopBuilder::new()
+        .with_default_menu(false)
+        .with_activation_policy(ActivationPolicy::Accessory)
+        .build();
+
+    let app_menu = Menu::new();
+    let quit_item = MenuItem::with_id("quit", "Quit PELDRUN", true, "Cmd+Q".parse().ok());
+    let quit_id = quit_item.id().clone();
+    let _ = app_menu.append_items(&[&quit_item]);
+    app_menu.init_for_nsapp();
+
+    let menu = Menu::new();
+    let open_item = MenuItem::new("Open PELDRUN", true, None);
+    let separator = PredefinedMenuItem::separator();
+    let exit_item = MenuItem::new("Exit", true, None);
+    let _ = menu.append_items(&[&open_item, &separator, &exit_item]);
+    let open_id = open_item.id().clone();
+    let exit_id = exit_item.id().clone();
+
+    let tray = match load_icon().and_then(|icon| {
+        TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("PELDRUN")
+            .with_icon(icon)
+            .build()
+            .map_err(|e| format!("Cannot create tray icon: {}", e))
+    }) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!("[TRAY] {} (continuing without a tray icon)", e);
+            None
+        }
+    };
+
+    let cmd_tx_menu = cmd_tx.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        if event.id == open_id {
+            let _ = cmd_tx_menu.send(TrayCommand::OpenBrowser);
+        } else if event.id == exit_id || event.id == quit_id {
+            let _ = cmd_tx_menu.send(TrayCommand::Exit);
+        }
+    })));
+    let cmd_tx_click = cmd_tx.clone();
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if matches!(event, TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. }) {
+            let _ = cmd_tx_click.send(TrayCommand::OpenBrowser);
+        }
+    }));
+
+    let _ = event_loop.run_return(move |event, _elwt, control_flow| {
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(200));
+        match event {
+            Event::Reopen { .. } => {
+                let _ = cmd_tx.send(TrayCommand::OpenBrowser);
+            }
+            Event::NewEvents(_) => {
+                if done_rx.try_recv().is_ok() {
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::LoopDestroyed => {
+                let _ = cmd_tx.send(TrayCommand::Exit);
+            }
+            _ => {}
+        }
+    });
+    drop(tray);
+}
+
 /// Tray icon compiled into the binary. Embedding it removes any dependency on
 /// where the package manager (deb, AppImage) places loose resource files.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/tray-icon.png");
 
 /// True when a graphical session is reachable (X11 or Wayland).
@@ -169,7 +268,7 @@ fn display_available() -> bool {
         .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn load_icon() -> Result<tray_icon::Icon, String> {
     let img = image::load_from_memory(TRAY_ICON_PNG)
         .map_err(|e| format!("Cannot decode the embedded tray icon: {}", e))?;

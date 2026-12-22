@@ -72,6 +72,8 @@ appdataPaths = ["$APPDATA/PELDRUN"]
 
 [macos]
 minimum-system-version = "13.0"
+# Menu-bar agent: sets LSUIElement so the app has no Dock icon (plan 1.1).
+background-app = true
 
 [deb]
 package-name = "peldrun"
