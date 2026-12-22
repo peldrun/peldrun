@@ -1,7 +1,7 @@
 {
   "name": "peldrun-desktop",
   "productName": "PELDRUN",
-  "version": "0.0.0-rc1",
+  "version": "0.1.0-rc2",
   "description": "PELDRUN desktop (Rust launcher + Python backend + Next.js standalone frontend)",
   "author": "PELDRUN <dev@peldrun.local>",
   "license": "Apache-2.0",

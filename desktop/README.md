@@ -683,26 +683,22 @@ Tracked honestly; each item closes with evidence.
 | `docs/desktop-audit/RUNBOOK.md`, `inventory.*`, `DEPENDENCY-MAP.md` | Phase-1 audit (describes the former Electron system; historical only) |
 
 
-لنظام macOS:
-# 1. تحضير البيئة والكود (على جهاز Mac)
+
+## 18. Local packaging scripts (optional, run on the target OS)
+
+The canonical release path is `.github/workflows/release.yml`. These helper
+scripts exist for local trials on a real machine and are not used by CI.
+
+### macOS (run on a Mac)
+
+```bash
+# 1. Prepare the environment and code layers
 node desktop/scripts/prepare-env.mjs
 node desktop/scripts/prepare-code.mjs
 node desktop/scripts/prepare-frontend.mjs
 
-# 2. بناء النواة بصيغة Release
+# 2. Build the launcher in release mode
 cargo build --release --manifest-path desktop/launcher/Cargo.toml
 
-# 3. توليد حزمة .dmg
+# 3. Produce the .app bundle and .dmg (ad-hoc signed, local testing only)
 node desktop/scripts/build-macos.mjs
-
-لنظام Linux:
-# 1. تحضير البيئة والكود (على جهاز Linux)
-node desktop/scripts/prepare-env.mjs
-node desktop/scripts/prepare-code.mjs
-node desktop/scripts/prepare-frontend.mjs
-
-# 2. بناء النواة بصيغة Release
-cargo build --release --manifest-path desktop/launcher/Cargo.toml
-
-# 3. توليد حزمة .AppImage (تأكد من تثبيت appimagetool)
-node desktop/scripts/build-linux.mjs

@@ -121,8 +121,8 @@ const metainfoFile = `<?xml version="1.0" encoding="UTF-8"?>
   <id>com.peldrun.desktop</id>
   <name>${appName}</name>
   <summary>Professional AI Agent Execution Environment</summary>
-  <metadata_license>MIT</metadata_license>
-  <project_license>MIT</project_license>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
   <description>
     <p>PELDRUN is designed for tasks where the answer is not enough. It provides a controllable execution system for AI agents.</p>
   </description>
