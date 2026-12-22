@@ -38,6 +38,16 @@ const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub const SETUP_PATH: &str = "/__peldrun_setup";
 const PAGE_HTML: &str = include_str!("setup_page.html");
+// Locale data lives in a separate asset so translations (Arabic and any
+// future language) stay out of the page logic. Injected at serve time.
+const PAGE_LOCALES: &str = include_str!("setup_locales.json");
+
+/// The setup/progress page with its locale data injected. The placeholder
+/// token in setup_page.html is a valid JS string literal, replaced here by
+/// the JSON object from setup_locales.json.
+fn setup_html() -> String {
+    PAGE_HTML.replace("\"__PELDRUN_LOCALES__\"", PAGE_LOCALES)
+}
 
 /// Shared context for launcher-local endpoints, used by both the setup loop
 /// and the running proxy.
@@ -210,7 +220,7 @@ fn handle_connection(
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => redirect(&mut writer, SETUP_PATH)?,
         ("GET", SETUP_PATH) => {
-            respond(&mut writer, 200, "text/html; charset=utf-8", PAGE_HTML.as_bytes())?;
+            respond(&mut writer, 200, "text/html; charset=utf-8", setup_html().as_bytes())?;
         }
         ("GET", "/__peldrun_setup/state") => {
             respond(&mut writer, 200, "application/json", state.to_string().as_bytes())?;
@@ -464,7 +474,7 @@ pub fn serve_boot<W: Write>(writer: &mut W, method: &str, path: &str) -> io::Res
         );
     }
     if method == "GET" || method == "HEAD" {
-        return respond(writer, 200, "text/html; charset=utf-8", PAGE_HTML.as_bytes());
+        return respond(writer, 200, "text/html; charset=utf-8", setup_html().as_bytes());
     }
     respond(
         writer,

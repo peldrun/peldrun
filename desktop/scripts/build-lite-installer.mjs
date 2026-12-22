@@ -201,6 +201,8 @@ const defines = {
   ENV_PYTHON_REL: String(env.python).replace(/\//g, "\\"),
   ENV_NODE_REL: String(env.node).replace(/\//g, "\\"),
 };
+// The license page in online.nsi reads this file at compile time.
+defines.LICENSE_FILE = path.join(ROOT, "LICENSE");
 // "-D" (not "/D") so that MSYS path conversion in Git Bash cannot rewrite the arguments.
 const makensisArgs = ["-V2", ...Object.entries(defines).map(([k, v]) => `-D${k}=${v}`), NSI];
 

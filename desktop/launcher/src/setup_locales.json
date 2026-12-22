@@ -1,0 +1,38 @@
+{
+  "en": {
+    "dir": "ltr",
+    "setupSubtitle": "First-run setup",
+    "startingSubtitle": "Starting PELDRUN",
+    "hStorage": "Where should your data live?",
+    "pStorage": "Conversations, projects and databases are stored in this folder. Pick a location on a disk with enough space. You can change it later.",
+    "continueBtn": "Continue with this folder",
+    "defaultBtn": "Use the default location",
+    "exitBtn": "Cancel and exit",
+    "hComponents": "Bundled components",
+    "pComponents": "Everything below ships inside this installation. Nothing is downloaded at setup time.",
+    "hStarting": "Starting PELDRUN",
+    "preparing": "Preparing...",
+    "startingServices": "Starting services...",
+    "failed": "Startup failed. Check the launcher window or launcher.log.",
+    "slow": "Startup is taking longer than expected. Check the launcher window or launcher.log.",
+    "cancelled": "Setup cancelled. You can close this tab."
+  },
+  "ar": {
+    "dir": "rtl",
+    "setupSubtitle": "الإعداد الأول",
+    "startingSubtitle": "جارٍ بدء PELDRUN",
+    "hStorage": "أين تريد حفظ بياناتك؟",
+    "pStorage": "تُحفظ المحادثات والمشاريع وقواعد البيانات في هذا المجلد. اختر موقعًا على قرص فيه مساحة كافية. يمكنك تغييره لاحقًا.",
+    "continueBtn": "المتابعة بهذا المجلد",
+    "defaultBtn": "استخدام الموقع الافتراضي",
+    "exitBtn": "إلغاء وخروج",
+    "hComponents": "المكونات المضمّنة",
+    "pComponents": "كل ما يلي يأتي داخل هذا التثبيت. لا يُنزَّل أي شيء عند الإعداد.",
+    "hStarting": "جارٍ بدء PELDRUN",
+    "preparing": "جارٍ التحضير...",
+    "startingServices": "جارٍ بدء الخدمات...",
+    "failed": "فشل البدء. راجع نافذة المشغّل أو launcher.log.",
+    "slow": "يستغرق البدء وقتًا أطول من المتوقع. راجع نافذة المشغّل أو launcher.log.",
+    "cancelled": "أُلغي الإعداد. يمكنك إغلاق هذا التبويب."
+  }
+}

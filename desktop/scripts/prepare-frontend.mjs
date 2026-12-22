@@ -72,6 +72,13 @@ if (fs.existsSync(path.join(FRONT, "public"))) {
   fs.cpSync(path.join(FRONT, "public"), path.join(DEST, "public"), { recursive: true });
 }
 
+// The full-route cache and the build cache are regenerable at runtime and
+// can contain App Router "$$" segment names that NSIS cannot package. Drop
+// them from the staged tree; Next.js rebuilds them on first request.
+for (const rel of [".next/server/route-cache", ".next/cache"]) {
+  fs.rmSync(path.join(DEST, rel), { recursive: true, force: true });
+}
+
 // Guard: cargo-packager's NSIS file list does not escape "$", and NSIS treats
 // it as a variable/escape prefix. Any "$" in a staged path would abort
 // makensis with a misleading "no files found" at a generated script line.

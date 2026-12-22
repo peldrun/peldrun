@@ -6,6 +6,8 @@ name = "peldrun-launcher"
 product-name = "PELDRUN"
 identifier = "com.peldrun.desktop"
 version = "0.1.0-rc2"
+# Shown as the license-acceptance page in the NSIS installer (plan 2).
+license-file = "../../LICENSE"
 out-dir = "./dist"
 # cargo-packager resolves relative binary paths from `binaries-dir`.
 # The release build produces `target/release/peldrun-launcher.exe` on Windows.

@@ -44,6 +44,7 @@ SetCompressor zlib
 !insertmacro RequireDefine ENV_SIZE_MB
 !insertmacro RequireDefine ENV_PYTHON_REL
 !insertmacro RequireDefine ENV_NODE_REL
+!insertmacro RequireDefine LICENSE_FILE
 
 ; --- Application metadata -------------------------------------------------
 !define APP_NAME        "PELDRUN"
@@ -84,6 +85,7 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0"
 
 ; --- Page order -----------------------------------------------------------
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_LICENSE "${LICENSE_FILE}"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -92,6 +94,7 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Arabic"
 
 ; --- Installer identity ---------------------------------------------------
 Name "${APP_NAME} ${APP_VERSION}"
@@ -125,6 +128,7 @@ FunctionEnd
 
 ; --- Pre-flight: the OS tools used below must exist ----------------------
 Function .onInit
+  !insertmacro MUI_LANGDLL_DISPLAY
   ${IfNot} ${FileExists} "$SYSDIR\curl.exe"
     MessageBox MB_OK|MB_ICONSTOP "This installer needs Windows 10 version 1803 or later (curl.exe was not found)." /SD IDOK
     SetErrorLevel 2
