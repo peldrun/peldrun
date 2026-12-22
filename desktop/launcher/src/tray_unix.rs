@@ -27,6 +27,11 @@ impl TrayHandle {
     pub fn try_recv(&self) -> Option<TrayCommand> {
         self.cmd_rx.try_recv().ok()
     }
+
+    /// No-op on Unix: the Linux tray thread owns its GTK objects and the icon
+    /// is removed when the process exits; macOS has no tray yet (Phase 1.1).
+    /// Exists so main.rs can call close() uniformly on every platform.
+    pub fn close(&mut self) {}
 }
 
 /// Entry point called from main.rs on non-Windows platforms.

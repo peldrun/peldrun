@@ -714,7 +714,7 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
 
     // Start the system tray icon (Phase 4)
     let started_at = Instant::now();
-    let tray_handle = {
+    let mut tray_handle = {
         #[cfg(windows)]
         { tray::start_tray(reporter.clone(), started_at, backend_port, frontend_port) }
         #[cfg(not(windows))]
@@ -899,6 +899,9 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
         }
     }
 
+    // Remove the tray icon before services stop so it never outlives the
+    // process. Early-return paths rely on TrayHandle::Drop instead.
+    tray_handle.close();
     proxy.stop();
     Ok(())
 }

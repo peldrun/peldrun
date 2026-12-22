@@ -10,6 +10,7 @@
 // The tray runs in its own thread with a dedicated Win32 message loop.
 // Commands are sent to the main thread via a channel.
 
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -24,8 +25,10 @@ pub enum TrayCommand {
 }
 
 pub struct TrayHandle {
-    #[cfg(windows)]
-    _thread: Option<thread::JoinHandle<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+    // HWND of the tray's message-only window, published by the tray thread
+    // after NIM_ADD succeeds. Zero until then (or if the tray failed to start).
+    hwnd: Arc<AtomicIsize>,
     cmd_rx: mpsc::Receiver<TrayCommand>,
 }
 
@@ -33,12 +36,25 @@ impl TrayHandle {
     pub fn try_recv(&self) -> Option<TrayCommand> {
         self.cmd_rx.try_recv().ok()
     }
+
+    /// Ask the tray thread to remove the icon and exit, then wait for it.
+    /// Without this the process can exit before NIM_DELETE runs, leaving a
+    /// ghost icon in the notification area until the mouse hovers over it.
+    pub fn close(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        let Some(thread) = self.thread.take() else { return };
+        let hwnd = self.hwnd.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe { let _ = PostMessageW(hwnd as _, WM_CLOSE, 0, 0); }
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Drop for TrayHandle {
     fn drop(&mut self) {
-        // The tray thread will exit when the hidden window is destroyed
-        // (which happens when the main thread exits and drops the handle)
+        // Safety net for early-return paths (errors, shutdown during restart).
+        self.close();
     }
 }
 
@@ -50,16 +66,19 @@ pub fn start_tray(
     frontend_port: u16,
 ) -> Result<TrayHandle, String> {
     let (cmd_tx, cmd_rx) = mpsc::channel();
+    let hwnd = Arc::new(AtomicIsize::new(0));
+    let hwnd_slot = hwnd.clone();
 
     let thread = thread::Builder::new()
         .name("peldrun-tray".into())
         .spawn(move || {
-            unsafe { run_tray_thread(reporter, started_at, backend_port, frontend_port, cmd_tx); }
+            unsafe { run_tray_thread(reporter, started_at, backend_port, frontend_port, cmd_tx, hwnd_slot); }
         })
         .map_err(|e| format!("Cannot spawn tray thread: {}", e))?;
 
     Ok(TrayHandle {
-        _thread: Some(thread),
+        thread: Some(thread),
+        hwnd,
         cmd_rx,
     })
 }
@@ -73,7 +92,8 @@ pub fn start_tray(
 ) -> Result<TrayHandle, String> {
     let (_cmd_tx, cmd_rx) = mpsc::channel();
     Ok(TrayHandle {
-        _thread: None,
+        thread: None,
+        hwnd: Arc::new(AtomicIsize::new(0)),
         cmd_rx,
     })
 }
@@ -148,6 +168,18 @@ unsafe extern "system" fn tray_wndproc(
                 }
                 _ => {}
             }
+            0
+        }
+        WM_CLOSE => {
+            // Explicit shutdown request from TrayHandle::close(): remove the
+            // icon now, then destroy the window so the message loop exits.
+            use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = hwnd;
+            nid.uID = TRAY_ICON_ID;
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            let _ = DestroyWindow(hwnd);
             0
         }
         WM_DESTROY => {
@@ -228,6 +260,7 @@ unsafe fn run_tray_thread(
     backend_port: u16,
     frontend_port: u16,
     cmd_tx: mpsc::Sender<TrayCommand>,
+    hwnd_slot: Arc<AtomicIsize>,
 ) {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
@@ -330,6 +363,9 @@ unsafe fn run_tray_thread(
         let _ = UnregisterClassW(class_name.as_ptr(), instance);
         return;
     }
+
+    // Publish the window handle so TrayHandle::close() can post WM_CLOSE.
+    hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
 
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
