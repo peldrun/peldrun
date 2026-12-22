@@ -179,22 +179,24 @@ pub fn run_macos_event_loop(cmd_tx: mpsc::Sender<TrayCommand>, done_rx: mpsc::Re
     use std::time::Duration;
     use tao::event::Event;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
-    use tao::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
     use tao::platform::run_return::EventLoopExtRunReturn;
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{TrayIconBuilder, TrayIconEvent};
 
-    // Accessory policy + no default menu: a menu-bar agent with no Dock icon.
-    // A dedicated app menu carries Quit so Cmd+Q routes to graceful shutdown.
-    let mut event_loop = EventLoopBuilder::new()
-        .with_default_menu(false)
-        .with_activation_policy(ActivationPolicy::Accessory)
-        .build();
+    // Accessory policy = a menu-bar agent with no Dock icon (plan 1.1).
+    // tao 0.38 customizes the loop via EventLoopExtMacOS after build().
+    let mut event_loop = EventLoopBuilder::new().build();
+    event_loop.set_activation_policy(ActivationPolicy::Accessory);
 
+    // A dedicated app menu carries Quit so Cmd+Q routes to graceful shutdown.
+    // On macOS a root menu may only contain submenus, so wrap Quit in one.
     let app_menu = Menu::new();
+    let app_submenu = Submenu::new("PELDRUN", true);
     let quit_item = MenuItem::with_id("quit", "Quit PELDRUN", true, "Cmd+Q".parse().ok());
     let quit_id = quit_item.id().clone();
-    let _ = app_menu.append_items(&[&quit_item]);
+    let _ = app_submenu.append(&quit_item);
+    let _ = app_menu.append(&app_submenu);
     app_menu.init_for_nsapp();
 
     let menu = Menu::new();
