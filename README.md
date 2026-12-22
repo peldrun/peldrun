@@ -348,7 +348,7 @@ PELDRUN:
 
 | Requirement                 | Current setup                                  |
 | --------------------------- | ---------------------------------------------- |
-PELDRUN is released under the Apache License,| Operating system            | Windows, macOS (13.0+), or Linux (x64/ARM64)   | Version 2.0.
+| Operating system            | Windows, macOS (13.0+), or Linux (x64/ARM64)   |
 | Python                      | 3.12+ (bundled in packaged releases)           |
 | Node.js                     | Required for dev; bundled in packaged releases |
 | npm                         | Required                                       |

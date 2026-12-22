@@ -1,3 +1,4 @@
+<!-- THIRD_PARTY_NOTICES.md -->
 # Third-Party Notices
 
 PELDRUN itself is licensed under the Apache License, Version 2.0 (see `LICENSE`).
