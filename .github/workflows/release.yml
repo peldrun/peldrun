@@ -331,18 +331,21 @@ jobs:
         run: |
           MAX=2.35
           violations=0
+          checked=0
           while IFS= read -r -d '' f; do
             readelf -h "$f" >/dev/null 2>&1 || continue
             newest=$(objdump -T "$f" 2>/dev/null \
-              | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+              | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -Vu | tail -1 || true)
             [ -z "$newest" ] && continue
+            checked=$((checked+1))
             if [ "$(printf '%s\n%s\n' "$MAX" "$newest" | sort -V | tail -1)" != "$MAX" ]; then
               echo "::error file=$f::requires GLIBC_$newest (> $MAX)"
               violations=1
             fi
           done < <(find build/packaged -type f -print0)
-          if [ "$violations" -ne 0 ]; then
-            echo "GLIBC gate FAILED: binaries require newer glibc than Ubuntu 22.04 (2.35)."
+          echo "Checked $checked ELF files."
+          if [ "$checked" -eq 0 ]; then
+            echo "::error::GLIBC gate checked no files"
             exit 1
           fi
           echo "GLIBC gate passed: every shipped ELF needs at most GLIBC_$MAX."

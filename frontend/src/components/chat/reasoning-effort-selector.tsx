@@ -23,6 +23,7 @@ import {
   BrainCog,
 } from "lucide-react";
 import { useAppStorage } from "@/hooks/use-app-storage";
+import { Switch } from "@/components/ui/switch";
 import {
   fetchReasoningCapabilities,
   type ReasoningCapabilityDescriptor,
@@ -198,13 +199,13 @@ export function ReasoningEffortSelector({
   // ---------------------------------------------------------------------
   // Setters
   // ---------------------------------------------------------------------
-  const handleSelect = useCallback(
+  // Shared writer: persists the level and notifies any listener that
+  // cares (matches the historical contract; kept for backward
+  // compatibility with any consumer that observed this event).
+  // Does NOT touch dropdown state — callers decide when to close.
+  const commitEffort = useCallback(
     (level: string) => {
       setReasoningEffort(level);
-      setIsOpen(false);
-      // Notify any listener that cares (matches the historical
-      // contract; kept for backward compatibility with any consumer
-      // that observed this event).
       if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("peldrun:reasoning-effort-change", {
@@ -216,30 +217,56 @@ export function ReasoningEffortSelector({
     [setReasoningEffort],
   );
 
-  const handleToggle = useCallback(() => {
-    if (!descriptor) return;
+  // Explicit level pick from the dropdown list → commit AND close.
+  // Closing here is correct: the user made a final choice.
+  const handleSelect = useCallback(
+    (level: string) => {
+      commitEffort(level);
+      setIsOpen(false);
+    },
+    [commitEffort],
+  );
 
-    if (isOff) {
-      // Turn ON → use the descriptor's default level (guaranteed
-      // valid for mode="effort" by the backend's descriptor
-      // validation), or "medium" for pure-toggle mode where there is
-      // no default_level.
-      const onLevel =
-        descriptor.default_level &&
-        (descriptor.mode === "toggle" || validIds.has(descriptor.default_level))
-          ? descriptor.default_level
-          : "medium";
-      handleSelect(onLevel);
-    } else {
-      // Turn OFF → canonical "none". Safe for any mode because:
-      //   * mode="effort" with toggle_available implies "none" is in
-      //     the option list (the backend's validation guarantees this
-      //     via the toggle_available requirement).
-      //   * mode="toggle" has no levels, and the backend compiler
-      //     translates "none" back to `think: false` on the wire.
-      handleSelect("none");
-    }
-  }, [descriptor, isOff, validIds, handleSelect]);
+  // Toggle switch handler. Does NOT close the dropdown: after flipping
+  // the switch the user typically wants to pick a specific level next,
+  // so closing the menu would just force an immediate reopen.
+  //
+  // Accepts an explicit next-state boolean (from the Switch inside the
+  // dropdown). When called without a boolean (e.g. the pure "toggle"
+  // mode button), it flips the current state.
+  const handleToggle = useCallback(
+    (nextOn?: boolean) => {
+      if (!descriptor) return;
+
+      // `typeof` check is intentional: toggle-mode buttons pass the
+      // click event as the first arg, which must NOT be treated as a
+      // truthy "on" flag.
+      const wantOn = typeof nextOn === "boolean" ? nextOn : isOff;
+
+      if (wantOn) {
+        // Turn ON → use the descriptor's default level (guaranteed
+        // valid for mode="effort" by the backend's descriptor
+        // validation), or "medium" for pure-toggle mode where there
+        // is no default_level.
+        const onLevel =
+          descriptor.default_level &&
+          (descriptor.mode === "toggle" ||
+            validIds.has(descriptor.default_level))
+            ? descriptor.default_level
+            : "medium";
+        commitEffort(onLevel);
+      } else {
+        // Turn OFF → canonical "none". Safe for any mode because:
+        //   * mode="effort" with toggle_available implies "none" is in
+        //     the option list (the backend's validation guarantees this
+        //     via the toggle_available requirement).
+        //   * mode="toggle" has no levels, and the backend compiler
+        //     translates "none" back to `think: false` on the wire.
+        commitEffort("none");
+      }
+    },
+    [descriptor, isOff, validIds, commitEffort],
+  );
 
   // ---------------------------------------------------------------------
   // Render gates (P5: never fabricate support).
@@ -276,7 +303,10 @@ export function ReasoningEffortSelector({
       <button
         type="button"
         disabled={disabled}
-        onClick={handleToggle}
+        // Wrap in an arrow without args: `handleToggle` now accepts
+        // an optional boolean, and the click event must NOT be treated
+        // as that boolean. Called with no arg → flips the current state.
+        onClick={() => handleToggle()}
         className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-medium transition-all cursor-pointer ${
           isOff
             ? "text-zinc-600 dark:text-zinc-300 bg-zinc-500/10 border-zinc-500/20"
@@ -299,83 +329,99 @@ export function ReasoningEffortSelector({
   }
 
   // ---------------------------------------------------------------------
-  // Mode: "effort" | "budget" — the rich dropdown + optional toggle.
+  // Mode: "effort" | "budget" — ONE unified trigger + dropdown.
+  //
+  // The trigger is a single icon button whose color reflects state
+  // (gray when OFF, level color when ON). The on/off toggle now lives
+  // INSIDE the dropdown, so the composer toolbar never shows two
+  // separate controls for the same concept.
   // ---------------------------------------------------------------------
-  const CurrentIcon = currentOption
-    ? iconFor(currentOption.icon)
-    : Brain;
+  const CurrentIcon = isOff
+    ? BrainCog
+    : currentOption
+      ? iconFor(currentOption.icon)
+      : BrainCog;
 
-  const currentBadgeClass =
-    currentOption?.badge_class ??
-    "text-zinc-600 dark:text-zinc-300 bg-zinc-500/10 border-zinc-500/20";
+  const triggerBadgeClass = isOff
+    ? "text-zinc-600 dark:text-zinc-300"
+    : (currentOption?.badge_class ??
+        "text-emerald-600 dark:text-emerald-400");
+
+  // When the toggle handles on/off, hide the "none" entry from the
+  // level list — it would be redundant with the toggle and confusing.
+  const displayedOptions = descriptor.toggle_available
+    ? options.filter((o) => o.id !== "none")
+    : options;
+
+  // Levels are only selectable while reasoning is ON (when the toggle
+  // is the canonical switch). Without a toggle, all options stay live.
+  const levelButtonsDisabled =
+    disabled || (descriptor.toggle_available && isOff);
 
   return (
-    <div className="relative inline-block font-sans select-none" ref={dropdownRef}>
-      <div className="inline-flex items-center gap-1">
-        {/* Optional toggle switch — present only when the descriptor
-            declares it (i.e. "none" is a valid level). */}
-        {descriptor.toggle_available && (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={handleToggle}
-            className={`inline-flex items-center justify-center text-[11px] transition-all cursor-pointer ${
-              isOff
-                ? "text-zinc-500 dark:text-zinc-400 bg-zinc-500/10 border-zinc-500/20"
-                : "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
-            } ${
-              disabled
-                ? "opacity-50 cursor-not-allowed"
-                : "hover:opacity-90 active:scale-[0.95]"
-            }`}
-            title={
-              isOff
-                ? "Reasoning: OFF — click to enable"
-                : "Reasoning: ON — click to disable"
-            }
-          >
-            <BrainCog size={15} />
-          </button>
-        )}
-
-        {/* Level picker */}
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => setIsOpen((prev) => !prev)}
-          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-all cursor-pointer ${currentBadgeClass} ${
-            disabled
-              ? "opacity-50 cursor-not-allowed"
-              : "hover:opacity-90 hover:scale-[1.02] active:scale-[0.98]"
-          }`}
-          title={
-            currentOption
+    <div
+      className="relative inline-block font-sans select-none"
+      ref={dropdownRef}
+    >
+      {/* Unified trigger: icon + short label + chevron. Color encodes
+          state so the toolbar reads at a glance. */}
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => setIsOpen((prev) => !prev)}
+        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-all cursor-pointer ${triggerBadgeClass} ${
+          disabled
+            ? "opacity-50 cursor-not-allowed"
+            : "hover:opacity-90 hover:scale-[1.02] active:scale-[0.98]"
+        }`}
+        title={
+          isOff
+            ? "Reasoning: OFF"
+            : currentOption
               ? `Reasoning: ${currentOption.label}`
-              : "Select a reasoning level"
-          }
-        >
-          <CurrentIcon size={12} className="shrink-0" />
-          <span className="font-semibold">
-            {currentOption?.short_label ?? "Select"}
-          </span>
-          <ChevronDown
-            size={11}
-            className={`transition-transform duration-150 ${
-              isOpen ? "rotate-180" : ""
-            }`}
-          />
-        </button>
-      </div>
+              : "Reasoning"
+        }
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+      >
+        <CurrentIcon size={13} className="shrink-0" />
+        <span className="font-semibold">
+          {isOff ? "Off" : (currentOption?.short_label ?? "On")}
+        </span>
+        <ChevronDown
+          size={11}
+          className={`transition-transform duration-150 ${
+            isOpen ? "rotate-180" : ""
+          }`}
+        />
+      </button>
 
       {isOpen && (
-        <div className="absolute bottom-full mb-1.5 left-0 w-64 rounded-xl border border-border bg-card/95 backdrop-blur-md shadow-xl p-1 z-50 animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute bottom-full mb-1.5 left-0 w-64 rounded-md border border-card bg-card  backdrop-blur-md shadow-md p-3 z-50 animate-in fade-in zoom-in-95 duration-150">
           <div className="px-2 py-1 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground border-b border-border/60 mb-1 flex items-center justify-between">
-            <span>Reasoning Effort</span>
-            <Brain size={11} />
+            <span>Reasoning</span>
+            <BrainCog size={11} />
           </div>
 
+          {/* On/off toggle — the single source of truth for enabling
+              /disabling reasoning. Rendered only when the descriptor
+              exposes it. */}
+          {descriptor.toggle_available && (
+            <div className="flex items-center justify-between gap-2 px-2 py-1.5 mb-1 rounded-lg bg-muted/40">
+              <span className="text-[11px] font-medium text-foreground">
+                {isOff ? "Reasoning is OFF" : "Reasoning is ON"}
+              </span>
+              <Switch
+                checked={!isOff}
+                onCheckedChange={(next) => handleToggle(next)}
+                label="Enable reasoning"
+                disabled={disabled}
+              />
+            </div>
+          )}
+
           <div className="space-y-0.5">
-            {options.map((option) => {
+            {displayedOptions.map((option) => {
               const OptIcon = iconFor(option.icon);
               const isSelected = option.id === reasoningEffort;
 
@@ -383,15 +429,20 @@ export function ReasoningEffortSelector({
                 <button
                   key={option.id}
                   type="button"
+                  disabled={levelButtonsDisabled}
                   onClick={() => handleSelect(option.id)}
-                  className={`w-full flex items-start gap-2.5 p-2 rounded-lg text-left transition-colors cursor-pointer ${
+                  className={`w-full flex items-center gap-2.5 p-2 rounded-me text-left transition-colors ${
+                    levelButtonsDisabled
+                      ? "opacity-40 cursor-not-allowed"
+                      : "cursor-pointer"
+                  } ${
                     isSelected
                       ? "bg-muted text-foreground font-medium"
                       : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
                   }`}
                 >
                   <div
-                    className={`mt-0.5 p-1 rounded-md border shrink-0 ${option.badge_class}`}
+                    className={`mt-0.5 border-none shrink-0 ${option.badge_class}`}
                   >
                     <OptIcon size={12} />
                   </div>
@@ -402,10 +453,7 @@ export function ReasoningEffortSelector({
                         {option.label}
                       </span>
                       {isSelected && (
-                        <Check
-                          size={12}
-                          className="text-primary shrink-0"
-                        />
+                        <Check size={12} className="text-primary shrink-0" />
                       )}
                     </div>
                     <p className="text-[10px] text-muted-foreground mt-1 leading-snug line-clamp-2">
