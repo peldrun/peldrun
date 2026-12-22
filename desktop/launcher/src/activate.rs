@@ -29,9 +29,9 @@
 //     reaches the browser, a log line, or a forwarded HTTP header.
 //   * The IPC file inherits the OS ACL of the per-user PELDRUN directory, so
 //     only the owning account (and administrators) can read it.
-//   * The bootstrap ticket inside the returned URL is single-use and rotated
-//     on every activation, so even a captured IPC exchange cannot be replayed
-//     to obtain a second valid URL.
+//   * The bootstrap ticket inside the returned URL is single-use. A fresh
+//     ticket is issued once the previous one is consumed (a live ticket is
+//     reused), so a captured exchange cannot yield a second valid login.
 //   * A remote web page cannot participate: it cannot read the IPC file and
 //     a cross-origin fetch to 127.0.0.1 is blocked by the browser.
 //
@@ -196,7 +196,7 @@ fn serve_loop(
 fn handle_connection(
     stream: &TcpStream,
     ipc_token: &str,
-    _session: &Arc<Session>,
+    session: &Arc<Session>,
     reporter: &Arc<Reporter>,
 ) -> Answer {
     let mut line = String::new();
@@ -218,10 +218,13 @@ fn handle_connection(
         return Answer::Error("invalid activation token".into());
     }
     match reporter.snapshot().phase {
-        // The browser already holds the valid session cookie from the initial
-        // bootstrap. We just need to bring the window to the foreground at the
-        // stable public origin. No new bootstrap ticket is needed or wanted.
-        Phase::Running => Answer::Ok("http://127.0.0.1:13088/".to_string()),
+        // Issue a bootstrap URL so a browser without the session cookie (a new
+        // browser, or cookies cleared) can log in again without a restart. A
+        // valid existing cookie is unaffected: the session token never changes.
+        Phase::Running => match session.issue_bootstrap_url() {
+            Ok(url) => Answer::Ok(url),
+            Err(e) => Answer::Error(format!("cannot issue bootstrap ticket: {}", e)),
+        },
         Phase::Starting => Answer::Booting,
         other => Answer::Error(format!(
             "primary is not accepting activations (phase: {})",

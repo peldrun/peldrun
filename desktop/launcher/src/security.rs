@@ -171,11 +171,34 @@ impl Session {
         self.ticket_used.load(Ordering::SeqCst)
     }
 
-    // Note: Ticket rotation is intentionally omitted here. The handoff
-    // protocol now returns the stable base URL (http://127.0.0.1:13088/),
-    // relying on the existing valid session cookie. This entirely avoids
-    // any race conditions or "403 Forbidden" errors from rotating the
-    // one-time bootstrap ticket during activation.
+    /// Mint a bootstrap URL for an explicit Open / second-launch handoff.
+    /// A still-live ticket (unused and within TTL) is reused so a pending
+    /// first-boot navigation is never invalidated — this is what avoids the
+    /// old "403 on activation" race. Once consumed or expired, a fresh
+    /// single-use ticket is issued and the consumed flag is reset. The
+    /// session cookie token is never touched, so browsers that already hold
+    /// a valid cookie keep working.
+    pub fn issue_bootstrap_url(&self) -> Result<String, String> {
+        let mut ticket = self
+            .ticket
+            .lock()
+            .map_err(|_| "ticket lock poisoned".to_string())?;
+        let mut started = self
+            .ticket_started
+            .lock()
+            .map_err(|_| "ticket clock lock poisoned".to_string())?;
+        let live = !self.ticket_used.load(Ordering::SeqCst)
+            && started.elapsed().as_secs() <= TICKET_TTL_SECS;
+        if !live {
+            *ticket = random_hex(32)?;
+            *started = Instant::now();
+            self.ticket_used.store(false, Ordering::SeqCst);
+        }
+        Ok(format!(
+            "http://127.0.0.1:{}{}?ticket={}",
+            self.public_port, BOOTSTRAP_PATH, *ticket
+        ))
+    }
 
     pub fn set_cookie(&self) -> String {
         format!(
@@ -229,17 +252,20 @@ impl Session {
             if method != "GET" {
                 return Decision::Reject(405, "Method Not Allowed");
             }
+            // Hold both locks through the compare-exchange so a concurrent
+            // issue_bootstrap_url() cannot rotate the ticket mid-check. Lock
+            // order (ticket then started) matches issue_bootstrap_url().
+            let current_ticket = match self.ticket.lock() {
+                Ok(g) => g,
+                Err(_) => return Decision::Reject(500, "Internal Server Error"),
+            };
             let started = match self.ticket_started.lock() {
-                Ok(g) => *g,
+                Ok(g) => g,
                 Err(_) => return Decision::Reject(500, "Internal Server Error"),
             };
             let fresh = started.elapsed().as_secs() <= TICKET_TTL_SECS;
-            let current_ticket = match self.ticket.lock() {
-                Ok(g) => g.clone(),
-                Err(_) => return Decision::Reject(500, "Internal Server Error"),
-            };
             let matches = match query_param(target, "ticket") {
-                Some(ticket) => secret_eq(ticket, &current_ticket),
+                Some(ticket) => secret_eq(ticket, current_ticket.as_str()),
                 None => false,
             };
             if !fresh || !matches {

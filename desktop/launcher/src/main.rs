@@ -788,9 +788,14 @@ fn run(reporter: std::sync::Arc<status::Reporter>, user_data: PathBuf) -> Result
         if let Some(cmd) = tray_handle.try_recv() {
             match cmd {
                 tray::TrayCommand::OpenBrowser => {
-                    match open_browser(&format!("http://127.0.0.1:{}", PUBLIC_PORT)) {
-                        Ok(()) => ok("Opened browser from tray menu"),
-                        Err(e) => warn(&e),
+                    // Use the bootstrap path (not the bare URL) so a browser
+                    // whose cookies were cleared can log in again live.
+                    match session.issue_bootstrap_url() {
+                        Ok(url) => match open_browser(&url) {
+                            Ok(()) => ok("Opened browser from tray menu"),
+                            Err(e) => warn(&e),
+                        },
+                        Err(e) => warn(&format!("Cannot issue login ticket: {}", e)),
                     }
                 }
                 tray::TrayCommand::Exit => {
