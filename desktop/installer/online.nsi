@@ -82,6 +82,11 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0"
 !define MUI_FINISHPAGE_TEXT "PELDRUN has been installed successfully.$\r$\n$\r$\nClick Finish to launch the application."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${LAUNCHER_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch PELDRUN now"
+; Optional desktop shortcut (plan 2): a finish-page checkbox, like the full
+; installer, instead of always creating one.
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Create a desktop shortcut"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
 
 ; --- Page order -----------------------------------------------------------
 !insertmacro MUI_PAGE_WELCOME
@@ -124,6 +129,11 @@ Function RemoveInstalledFiles
   Delete "$INSTDIR\${LAUNCHER_EXE}"
   Delete "$INSTDIR\icon.ico"
   RMDir "$INSTDIR"
+FunctionEnd
+
+; Called by the finish-page checkbox when the user opts in (plan 2).
+Function CreateDesktopShortcut
+  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${LAUNCHER_EXE}" "" "$INSTDIR\icon.ico"
 FunctionEnd
 
 ; --- Pre-flight: the OS tools used below must exist ----------------------
@@ -207,7 +217,6 @@ Section "Install"
 
     ; 6. Shortcuts, uninstaller and the Add/Remove Programs entry.
     CreateShortCut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${LAUNCHER_EXE}" "" "$INSTDIR\icon.ico"
-    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${LAUNCHER_EXE}" "" "$INSTDIR\icon.ico"
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
